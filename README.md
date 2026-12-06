@@ -43,7 +43,7 @@ If you leave out HOST, `init` asks for it and lists the hosts in your SSH config
 4. It saves HOST as your default host in `~/.config/periscope/config`.
 5. It opens an SSH tunnel and checks that VNC and Chrome answer through it.
 
-`init` asks you to choose a VNC password of 6 to 8 characters, or generates one if you press Enter. VNC itself uses only the first 8 characters of a password. If the host already has a password, `init` keeps it. You can run `init` again at any time. It changes only what is missing or outdated, and it updates the host to your version of periscope.
+`init` asks you to choose a VNC password of 6 to 8 characters, or generates one if you press Enter. VNC itself uses only the first 8 characters of a password. If `init` generates the password, it prints it once at the end, so save it somewhere. If the host already has a password, `init` keeps it. You can run `init` again at any time. It changes only what is missing or outdated, and it updates the host to your version of periscope.
 
 If your SSH host entry has `LocalForward` lines, the tunnel opens those forwards too, and they fail if another SSH session already holds the same ports. Periscope warns about this. A second `Host` entry for the same machine without the forwards avoids the problem.
 
@@ -53,7 +53,7 @@ If your SSH host entry has `LocalForward` lines, the tunnel opens those forwards
 periscope view
 ```
 
-`view` starts the tunnel if needed and opens `vnc://127.0.0.1:5901` in your VNC viewer, which is Screen Sharing on macOS. Enter the VNC password, and you see Chrome on the host's virtual display. If you close Chrome's last window, systemd starts Chrome again with the same profile.
+`view` starts the tunnel if needed and opens `vnc://127.0.0.1:5901` in your VNC viewer, which is Screen Sharing on macOS. When the viewer asks for a password, enter the VNC password and leave any username field empty. Screen Sharing offers to save the password in your keychain, so it asks only once. You then see Chrome on the host's virtual display. If you close Chrome's last window, systemd starts Chrome again with the same profile.
 
 The tunnel runs in the background until you stop it with `periscope tunnel stop`. While it runs, it forwards two ports from the host to your machine: VNC on local port 5901 and DevTools on local port 9222.
 
@@ -159,6 +159,8 @@ The VNC password protects the screen as a second layer behind SSH. VNC authentic
 ## Troubleshooting
 
 Start with `periscope status`. It names each problem and the command that fixes it or shows more detail. `periscope logs chrome` and `periscope logs vnc` show what the services printed.
+
+If you've forgotten the VNC password, set a new one with `periscope vnc-password`. The new password applies to the next connection, and Chrome keeps running. If your viewer saved the old password, it is rejected on the next connection, so enter the new one and save it again.
 
 If `periscope view` reports that a local port is in use, another program holds port 5901 or 9222 on your machine. Set `local_vnc_port` or `local_cdp_port` in the config file to a free port.
 
