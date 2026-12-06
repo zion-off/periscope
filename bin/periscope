@@ -64,6 +64,16 @@ CHROME_DOWNLOADS = {
 CHROME_APT_LIST = "/etc/apt/sources.list.d/google-chrome.list"
 VNC_PACKAGES = {"apt": ["tigervnc-standalone-server", "tigervnc-common"], "dnf": ["tigervnc-server"]}
 WM_PACKAGE = "openbox"  # optional: not every distribution packages it
+# Fonts for non-Latin scripts and emoji. Without them, Chrome draws boxes in
+# place of, for example, Bangla, Korean or emoji characters. Optional, like
+# Openbox. The dnf names follow Fedora and are unverified on Amazon Linux 2023.
+FONT_PACKAGES = {
+    "apt": ["fonts-noto-core", "fonts-noto-color-emoji", "fonts-noto-cjk"],
+    "dnf": ["google-noto-sans-fonts", "google-noto-sans-bengali-fonts",
+            "google-noto-sans-cjk-ttc-fonts", "google-noto-emoji-color-fonts"],
+}
+# fontconfig queries that must each match a font: Bangla, Korean and an emoji.
+FONT_CHECKS = (":lang=bn", ":lang=ko", ":charset=1f600")
 SUPPORTED_ARCH = "x86_64"  # Google Chrome has no Linux build for other architectures
 UNIT_DIR = Path("/etc/systemd/system")
 
@@ -584,6 +594,18 @@ def openbox_binary() -> Optional[str]:
     return find_binary("openbox")
 
 
+def fonts_missing() -> bool:
+    """True if no installed font covers one of FONT_CHECKS (or fontconfig is absent)."""
+    if not shutil.which("fc-list"):
+        return True
+    for query in FONT_CHECKS:
+        res = subprocess.run(["fc-list", query, "family"], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, universal_newlines=True)
+        if not res.stdout.strip():
+            return True
+    return False
+
+
 def package_manager() -> str:
     if shutil.which("apt-get"):
         return "apt"
@@ -717,6 +739,7 @@ def gather(ctx: Context) -> Dict[str, Any]:
         "profile_bytes": None,
         "disk_free_bytes": shutil.disk_usage(user.pw_dir).free,
         "vnc_password_set": vnc_passwd_file(user).is_file(),
+        "fonts_missing": fonts_missing(),
     }
     raw["vnc_banner"], raw["vnc_refused"] = vnc_probe()
     if raw["profile_exists"]:
@@ -781,6 +804,10 @@ def build_report(raw: Dict[str, Any]) -> Dict[str, Any]:
                         "settings, or `{} restart vnc`".format(raw["vnc_refused"], PROG, PROG))
     if not raw["vnc_password_set"]:
         problems.append("no VNC password is set (run `{} vnc-password`)".format(PROG))
+    if raw.get("fonts_missing"):
+        warnings.append("no installed font covers Bangla, Korean or emoji, so some pages show "
+                        "boxes instead of characters (run `{} install`, then `{} restart "
+                        "chrome`)".format(PROG, PROG))
     if not raw["profile_exists"]:
         warnings.append("the profile doesn't exist yet; Chrome creates it when it first starts")
     free = raw["disk_free_bytes"]
@@ -1186,15 +1213,17 @@ def install_optional(ctx: Context, cmd: Sequence[str], what: str) -> None:
         ctx.warn("couldn't install {}{}".format(what, ": " + lines[-1] if lines else ""))
 
 
-def install_packages(ctx: Context, pm: str) -> None:
+def install_packages(ctx: Context, pm: str) -> bool:
+    """Install whatever is missing. Returns True if fonts were installed."""
     need_vnc = not (xvnc_binary() and vncpasswd_binary())
     need_chrome = not os.access(CHROME_BIN, os.X_OK)
     need_wm = not openbox_binary()
+    need_fonts = fonts_missing()
     needed = [name for name, missing in (("Google Chrome", need_chrome), ("TigerVNC", need_vnc),
-                                         ("Openbox", need_wm)) if missing]
+                                         ("Openbox", need_wm), ("fonts", need_fonts)) if missing]
     if not needed:
-        ctx.note("packages: Google Chrome, TigerVNC and Openbox are already installed")
-        return
+        ctx.note("packages: Google Chrome, TigerVNC, Openbox and fonts are already installed")
+        return False
     ctx.note("packages: installing {}".format(join_names(needed)))
     if pm == "dnf":
         packages = (VNC_PACKAGES["dnf"] if need_vnc else []) + (
@@ -1204,7 +1233,11 @@ def install_packages(ctx: Context, pm: str) -> None:
         if need_wm:
             install_optional(ctx, as_root(["dnf", "install", "-y", "-q", WM_PACKAGE]),
                              "the optional {} package".format(WM_PACKAGE))
-        return
+        if need_fonts:
+            for package in FONT_PACKAGES["dnf"]:
+                install_optional(ctx, as_root(["dnf", "install", "-y", "-q", package]),
+                                 "the optional font package {}".format(package))
+        return need_fonts
     apt = ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get"]
     ctx.run(as_root(apt + ["update", "-qq"]), hide_output=True)
     workdir = tempfile.mkdtemp(prefix="periscope-")
@@ -1224,6 +1257,11 @@ def install_packages(ctx: Context, pm: str) -> None:
         install_optional(ctx, as_root(apt + ["install", "-y", "-qq", "--no-install-recommends",
                                              WM_PACKAGE]),
                          "the optional {} package".format(WM_PACKAGE))
+    if need_fonts:
+        install_optional(ctx, as_root(apt + ["install", "-y", "-qq", "--no-install-recommends"]
+                                      + FONT_PACKAGES["apt"]),
+                         "the optional font packages")
+    return need_fonts
 
 
 def write_root_file(ctx: Context, dest: Path, content: str) -> None:
@@ -1245,7 +1283,12 @@ def cmd_install(ctx: Context, args: argparse.Namespace, settings: Settings) -> i
         raise CLIError("this host is {}, but Google Chrome for Linux only exists for {}; "
                        "use an x86_64 instance type".format(arch, SUPPORTED_ARCH))
 
-    install_packages(ctx, pm)
+    chrome = next(s for s in SERVICES if s.name == "chrome")
+    chrome_was_running = unit_properties(ctx, chrome.unit).get("ActiveState") == "active"
+    new_fonts = install_packages(ctx, pm)
+    if new_fonts and fonts_missing() and not ctx.dry_run:
+        ctx.warn("some pages may show boxes instead of characters: no installed font covers "
+                 "Bangla, Korean or emoji")
     xvnc = xvnc_binary() or ("/usr/bin/Xvnc" if ctx.dry_run else None)
     if not xvnc:
         raise CLIError("Xvnc is still missing after installing TigerVNC")
@@ -1289,7 +1332,14 @@ def cmd_install(ctx: Context, args: argparse.Namespace, settings: Settings) -> i
                                    if changed else "already up to date"))
     if ctx.dry_run:
         return EXIT_OK
-    return wait_ready(ctx, wanted)
+    code = wait_ready(ctx, wanted)
+    # Chrome reads the font list when it starts. Restarting it closes open tabs,
+    # so tell the user instead of doing it.
+    chrome_restarted = any(s.name in ("vnc", "chrome") for s in changed)
+    if new_fonts and chrome_was_running and not chrome_restarted:
+        ctx.note("fonts: installed; run `{} restart chrome` to use them (this closes open "
+                 "tabs)".format(PROG))
+    return code
 
 
 def cmd_uninstall(ctx: Context, args: argparse.Namespace, settings: Settings) -> int:
@@ -1860,8 +1910,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="read the password from the first line of stdin")
     p.set_defaults(func=cmd_vnc_password)
 
-    p = command("install", "Install Google Chrome, TigerVNC and (if available) Openbox, set a VNC\n"
-                           "password if there is none, and install, enable and start the services.\n"
+    p = command("install", "Install Google Chrome, TigerVNC and (if available) Openbox and fonts for\n"
+                           "non-Latin scripts and emoji. Set a VNC password if there is none, and\n"
+                           "install, enable and start the services.\n"
                            "Safe to run again: it changes only what's missing or outdated, and\n"
                            "restarts only services whose unit files changed. Uses sudo.")
     p.add_argument("--vnc-password-stdin", dest="password_stdin", action="store_true",

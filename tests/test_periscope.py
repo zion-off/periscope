@@ -36,6 +36,7 @@ def healthy_raw():
         "profile_bytes": 1024,
         "disk_free_bytes": 50 * 1024 ** 3,
         "vnc_password_set": True,
+        "fonts_missing": False,
     }
 
 
@@ -111,6 +112,29 @@ class ReportTests(unittest.TestCase):
         report = periscope.build_report(raw)
         self.assertTrue(report["healthy"])
         self.assertTrue(any("periscope-wm.service is not installed" in w for w in report["warnings"]))
+
+    def test_missing_fonts_are_a_warning(self):
+        raw = healthy_raw()
+        raw["fonts_missing"] = True
+        report = periscope.build_report(raw)
+        self.assertTrue(report["healthy"])
+        self.assertTrue(any("boxes instead of characters" in w for w in report["warnings"]))
+
+    def test_fonts_missing_without_fontconfig(self):
+        with mock.patch.object(periscope.shutil, "which", return_value=None):
+            self.assertTrue(periscope.fonts_missing())
+
+    def test_fonts_missing_when_a_check_matches_nothing(self):
+        def fake_run(cmd, **kwargs):
+            empty = cmd[1] == ":lang=bn"
+            return mock.Mock(stdout="" if empty else "Some Font\n")
+        with mock.patch.object(periscope.shutil, "which", return_value="/usr/bin/fc-list"), \
+                mock.patch.object(periscope.subprocess, "run", side_effect=fake_run):
+            self.assertTrue(periscope.fonts_missing())
+        with mock.patch.object(periscope.shutil, "which", return_value="/usr/bin/fc-list"), \
+                mock.patch.object(periscope.subprocess, "run",
+                                  return_value=mock.Mock(stdout="Some Font\n")):
+            self.assertFalse(periscope.fonts_missing())
 
     def test_stopped_window_manager_is_a_problem(self):
         raw = healthy_raw()
