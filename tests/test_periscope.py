@@ -186,6 +186,14 @@ class ServiceTests(unittest.TestCase):
         self.assertIn("Requires=periscope-vnc.service", chrome)
         self.assertNotIn("{", vnc + chrome)
 
+    def test_chrome_window_fills_the_display(self):
+        user = pwd.struct_passwd(("alice", "x", 1000, 1000, "", "/home/alice", "/bin/sh"))
+        chrome = periscope.render_unit(periscope.SERVICES[1], user, "/usr/bin/Xvnc")
+        width, height = periscope.GEOMETRY.split("x")
+        self.assertIn("--window-position=0,0", chrome)
+        self.assertIn("--window-size={},{}".format(width, height), chrome)
+        self.assertNotIn("--start-maximized", chrome)  # has no effect without a window manager
+
     def test_parse_properties(self):
         self.assertEqual(periscope.parse_properties("A=1\nB=x=y\njunk\n"), {"A": "1", "B": "x=y"})
 

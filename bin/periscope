@@ -133,7 +133,9 @@ After=periscope-vnc.service
 [Service]
 User={user}
 Environment=DISPLAY={display}
-ExecStart={chrome} --user-data-dir={profile} --remote-debugging-port={cdp_port} --password-store=basic --no-first-run --no-default-browser-check --start-maximized
+# The display has no window manager, so Chrome can't be maximized. Its window
+# position and size are set to fill the display instead.
+ExecStart={chrome} --user-data-dir={profile} --remote-debugging-port={cdp_port} --password-store=basic --no-first-run --no-default-browser-check --window-position=0,0 --window-size={window_size}
 Restart=always
 RestartSec=2
 
@@ -590,6 +592,7 @@ def with_dependents(services: Sequence[Service]) -> List[Service]:
 def render_unit(service: Service, user: pwd.struct_passwd, xvnc: str) -> str:
     return UNIT_TEMPLATES[service.name].format(
         user=user.pw_name, display=DISPLAY, geometry=GEOMETRY, depth=DEPTH,
+        window_size=GEOMETRY.replace("x", ","),
         localhost=LOCALHOST, vnc_port=VNC_PORT, cdp_port=CDP_PORT, xvnc=xvnc,
         vnc_passwd=vnc_passwd_file(user), chrome=CHROME_BIN, profile=profile_dir(user))
 
