@@ -1,0 +1,199 @@
+.TH PERISCOPE 1 "2026-12-06" "periscope 0.1.0" "User Commands"
+.SH NAME
+periscope \- one long-lived Chrome on a remote Linux host
+.SH SYNOPSIS
+.B periscope
+.RI [ options ]
+.I command
+.RI [ args ]
+.SH DESCRIPTION
+.B periscope
+keeps one Google Chrome running on a remote Linux host, such as an EC2
+instance.
+You see and use it over VNC through an SSH tunnel, and scripts drive it over
+the Chrome DevTools Protocol.
+Its traffic leaves from the host's network, and its profile keeps logins and
+cookies.
+.PP
+The same program runs on your machine and on the host.
+On your machine, host commands run on the host over SSH.
+Start with
+.BR "periscope init" .
+.SH COMMANDS ON YOUR MACHINE
+.TP
+.BR init " [\fIHOST\fR] [\fB\-\-vnc\-password\-stdin\fR]"
+Check HOST, copy periscope to it, run
+.B install
+there, save HOST as the default host, then open the tunnel and check that VNC
+and Chrome answer.
+HOST is anything
+.BR ssh (1)
+accepts.
+If HOST is omitted,
+.B init
+asks for it.
+.TP
+.BR view " [\fB\-\-no\-tunnel\fR] [\fB\-\-print\-url\fR]"
+Open the shared Chrome in the VNC viewer, starting the tunnel if needed.
+.TP
+.BR tunnel " [\fBstart\fR [\fB\-\-foreground\fR] | \fBstop\fR | \fBstatus\fR [\fB\-\-json\fR]]"
+Start, stop or check the SSH tunnel, which forwards VNC and DevTools from the
+host to this machine.
+With no action, show its status.
+.TP
+.BR config " [\fB\-\-path\fR] [\fB\-\-json\fR]"
+Show each setting and where its value comes from.
+.SH COMMANDS ON THE HOST
+.TP
+.BR status " [\fB\-\-json\fR]"
+Check the services, Chrome, VNC and the profile.
+On your machine, also check the tunnel.
+.TP
+.BR tabs " [\fB\-a\fR] [\fB\-\-json\fR]"
+List open tabs.
+The output is tab-separated when it isn't a terminal.
+.TP
+.BR start ", " stop ", " restart " [\fISERVICE\fR...] [\fB\-\-no\-wait\fR] [\fB\-\-timeout\fR \fISECONDS\fR]"
+Control the services.
+.B start
+and
+.B restart
+wait until the services answer.
+.TP
+.BR logs " [\fISERVICE\fR...] [\fB\-f\fR] [\fB\-n\fR \fIN\fR] [\fB\-\-since\fR \fITIME\fR]"
+Show service logs from the systemd journal.
+.TP
+.BR update " [\fB\-\-check\fR] [\fB\-\-no\-restart\fR]"
+Upgrade Google Chrome, then restart it.
+.TP
+.BR vnc\-password " [\fB\-\-stdin\fR]"
+Change the VNC password.
+It applies to new connections.
+.TP
+.BR install " [\fB\-\-vnc\-password\-stdin\fR]"
+Install Google Chrome and TigerVNC, set a VNC password if there is none, and
+install, enable and start the services.
+Running it again changes only what is missing or outdated.
+.TP
+.BR uninstall " [\fB\-\-purge\fR] [\fB\-y\fR]"
+Stop, disable and remove the services.
+With
+.BR \-\-purge ,
+also delete the Chrome profile and the VNC password.
+.SH SERVICES
+.TP
+.B vnc
+periscope\-vnc.service, the virtual display :99 with VNC on 127.0.0.1:5900.
+.TP
+.B chrome
+periscope\-chrome.service, Chrome with DevTools on 127.0.0.1:9222.
+It depends on
+.BR vnc ,
+so stopping or restarting
+.B vnc
+also stops or restarts
+.BR chrome .
+.SH OPTIONS
+These options are accepted before or after the command.
+.TP
+.BI \-\-host " HOST"
+Run host commands on HOST.
+An empty HOST means this machine.
+.TP
+.BR \-q ", " \-\-quiet
+Print only errors and requested data.
+.TP
+.BR \-v ", " \-\-verbose
+Print each command before running it.
+.TP
+.B \-\-dry\-run
+Show what would change without changing anything.
+.TP
+.BI \-\-color " WHEN"
+Color the output:
+.B auto
+(the default),
+.B always
+or
+.BR never .
+.TP
+.BR \-h ", " \-\-help
+Show help and exit.
+.TP
+.B \-\-version
+Show the version and exit.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+For
+.B status
+and
+.BR "tunnel status" ,
+healthy or running.
+.TP
+.B 1
+Failure.
+For
+.B status
+and
+.BR "tunnel status" ,
+unhealthy or not running.
+.TP
+.B 2
+Usage error.
+.TP
+.B 130
+Interrupted.
+.SH ENVIRONMENT
+.TP
+.B PERISCOPE_HOST
+Host for host commands.
+It overrides the config file and is overridden by
+.BR \-\-host .
+.TP
+.B NO_COLOR
+If set and not empty, disables color when
+.B \-\-color
+is
+.BR auto .
+.TP
+.B XDG_CONFIG_HOME
+Directory that holds periscope/config.
+The default is ~/.config.
+.SH FILES
+.TP
+.I ~/.config/periscope/config
+Settings on your machine, in the [periscope] section:
+.BR host ,
+.BR local_vnc_port " (5901),"
+.BR local_cdp_port " (9222)"
+and
+.BR remote_command " (~/.local/bin/periscope)."
+.TP
+.I ~/.local/state/periscope/
+The tunnel's control socket and log, on your machine.
+.TP
+.I ~/.local/share/periscope/chrome\-profile
+The Chrome profile, on the host.
+.TP
+.I ~/.config/periscope/vnc\-passwd
+The VNC password, on the host.
+.TP
+.I /etc/systemd/system/periscope\-*.service
+The services, on the host.
+.B install
+generates them.
+.SH EXAMPLES
+.nf
+periscope init my\-ec2
+periscope view
+periscope status \-q || periscope restart
+periscope logs chrome \-f
+periscope update \-\-check
+.fi
+.SH SEE ALSO
+.BR ssh (1),
+.BR systemctl (1),
+.BR journalctl (1),
+.BR Xvnc (1)
