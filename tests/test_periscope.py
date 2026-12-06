@@ -39,6 +39,20 @@ def healthy_raw():
     }
 
 
+ALICE = pwd.struct_passwd(("alice", "x", 1000, 1000, "", "/home/alice", "/bin/sh"))
+BINARIES = {"xvnc": "/usr/bin/Xvnc", "openbox": "/usr/bin/openbox"}
+
+
+def unit(name):
+    """Render the named service's unit file for the test user."""
+    service = next(s for s in periscope.SERVICES if s.name == name)
+    return periscope.render_unit(service, ALICE, BINARIES)
+
+
+def services(*names):
+    return [s for s in periscope.SERVICES if s.name in names]
+
+
 def run_main(*argv):
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -88,10 +102,20 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(any("Too many security failures" in p for p in report["problems"]))
 
     def test_vnc_unit_does_not_blacklist_loopback(self):
-        user = pwd.struct_passwd(("alice", "x", 1000, 1000, "", "/home/alice", "/bin/sh"))
-        unit = periscope.render_unit(periscope.SERVICES[0], user, "/usr/bin/Xvnc")
-        threshold = int(unit.split("-BlacklistThreshold=")[1].split()[0])
+        threshold = int(unit("vnc").split("-BlacklistThreshold=")[1].split()[0])
         self.assertGreater(threshold, 1000)  # 0 would block every connection
+
+    def test_missing_window_manager_is_only_a_warning(self):
+        raw = healthy_raw()
+        raw["units"]["wm"] = {"LoadState": "not-found", "ActiveState": "inactive"}
+        report = periscope.build_report(raw)
+        self.assertTrue(report["healthy"])
+        self.assertTrue(any("periscope-wm.service is not installed" in w for w in report["warnings"]))
+
+    def test_stopped_window_manager_is_a_problem(self):
+        raw = healthy_raw()
+        raw["units"]["wm"]["ActiveState"] = "failed"
+        self.assertFalse(periscope.build_report(raw)["healthy"])
 
     def test_pending_chrome_upgrade_is_a_warning(self):
         raw = healthy_raw()
@@ -171,28 +195,51 @@ class ServiceTests(unittest.TestCase):
             periscope.resolve_services(["nope"])
         self.assertEqual(cm.exception.code, periscope.EXIT_USAGE)
 
-    def test_vnc_brings_chrome_along(self):
-        vnc = periscope.resolve_services(["vnc"])
-        self.assertEqual([s.name for s in periscope.with_dependents(vnc)], ["vnc", "chrome"])
+    def test_resolve_uses_the_given_default(self):
+        default = services("vnc", "chrome")
+        self.assertEqual(periscope.resolve_services([], default=default), default)
+
+    def test_vnc_brings_its_installed_dependents_along(self):
+        vnc = services("vnc")
+        everything = list(periscope.SERVICES)
+        self.assertEqual([s.name for s in periscope.with_dependents(vnc, everything)],
+                         ["vnc", "wm", "chrome"])
+        no_wm = services("vnc", "chrome")
+        self.assertEqual([s.name for s in periscope.with_dependents(vnc, no_wm)], ["vnc", "chrome"])
+
+    def test_restarting_wm_leaves_chrome_alone(self):
+        wm = services("wm")
+        self.assertEqual(periscope.with_dependents(wm, list(periscope.SERVICES)), wm)
 
     def test_units_render_with_user_paths(self):
-        user = pwd.struct_passwd(("alice", "x", 1000, 1000, "", "/home/alice", "/bin/sh"))
-        vnc = periscope.render_unit(periscope.SERVICES[0], user, "/usr/bin/Xvnc")
-        chrome = periscope.render_unit(periscope.SERVICES[1], user, "/usr/bin/Xvnc")
+        vnc, wm, chrome = unit("vnc"), unit("wm"), unit("chrome")
         self.assertIn("User=alice", vnc)
         self.assertIn("-PasswordFile /home/alice/.config/periscope/vnc-passwd", vnc)
         self.assertIn("-localhost", vnc)
+        self.assertIn("ExecStart=/usr/bin/openbox", wm)
+        self.assertIn("Environment=DISPLAY=" + periscope.DISPLAY, wm)
         self.assertIn("--user-data-dir=/home/alice/.local/share/periscope/chrome-profile", chrome)
-        self.assertIn("Requires=periscope-vnc.service", chrome)
-        self.assertNotIn("{", vnc + chrome)
+        self.assertNotIn("{", vnc + wm + chrome)
 
-    def test_chrome_window_fills_the_display(self):
-        user = pwd.struct_passwd(("alice", "x", 1000, 1000, "", "/home/alice", "/bin/sh"))
-        chrome = periscope.render_unit(periscope.SERVICES[1], user, "/usr/bin/Xvnc")
+    def test_chrome_needs_the_display_but_only_wants_the_window_manager(self):
+        chrome = unit("chrome")
+        self.assertIn("Requires=periscope-vnc.service", chrome)
+        self.assertIn("Wants=periscope-wm.service", chrome)
+        self.assertNotIn("Requires=periscope-wm.service", chrome)
+
+    def test_chrome_window_fills_the_display_with_or_without_a_window_manager(self):
+        chrome = unit("chrome")
         width, height = periscope.GEOMETRY.split("x")
+        self.assertIn("--start-maximized", chrome)
         self.assertIn("--window-position=0,0", chrome)
         self.assertIn("--window-size={},{}".format(width, height), chrome)
-        self.assertNotIn("--start-maximized", chrome)  # has no effect without a window manager
+
+    def test_chrome_does_not_throttle_background_tabs(self):
+        chrome = unit("chrome")
+        for flag in ("--disable-background-timer-throttling",
+                     "--disable-backgrounding-occluded-windows",
+                     "--disable-renderer-backgrounding"):
+            self.assertIn(flag, chrome)
 
     def test_parse_properties(self):
         self.assertEqual(periscope.parse_properties("A=1\nB=x=y\njunk\n"), {"A": "1", "B": "x=y"})
