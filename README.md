@@ -116,7 +116,7 @@ Other programs on the host can run their own Chrome, headless or not, alongside 
 
 `periscope notify --set COMMAND` saves a command that `periscope notify MESSAGE` runs on the host, with the message on stdin and in `$PERISCOPE_MESSAGE` (and `$PERISCOPE_TITLE`). For itty: `periscope notify --set 'itty notify --title "$PERISCOPE_TITLE" "$PERISCOPE_MESSAGE"'`, then `periscope notify --test`. Scripts can call `periscope notify` to reach you.
 
-`periscope monitor --enable` runs a service that checks the health every minute and runs that command when a health check fails or a script stops running. Each problem is announced once, repeated every 6 hours while it lasts, and followed by a message when everything recovers. `periscope monitor --disable` removes it, and so does `uninstall`.
+`periscope monitor --enable` runs a service that checks the health every minute and runs that command when a health check fails or a script stops running. Each problem is announced once, repeated every 6 hours while it lasts, and followed by a message when everything recovers. The monitor restarts itself when its script file changes, so an update takes effect within a minute. `periscope monitor --disable` removes it, and so does `uninstall`.
 
 ## Run scripts as services
 

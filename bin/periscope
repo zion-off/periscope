@@ -2152,6 +2152,8 @@ def cmd_monitor(ctx: Context, args: argparse.Namespace, settings: Settings) -> i
         raise CLIError("no notify command is set (see `{} notify --help`)".format(PROG), EXIT_USAGE)
     ctx.note("checking every {}s; notifying with: {}".format(args.interval, command))
     notified: Dict[str, float] = {}
+    script = Path(__file__).resolve()
+    stamp = file_stamp(script)
     while True:
         try:
             monitor_once(ctx, notified, command)
@@ -2160,6 +2162,34 @@ def cmd_monitor(ctx: Context, args: argparse.Namespace, settings: Settings) -> i
         if args.once:
             return EXIT_OK
         time.sleep(args.interval)
+        stamp = restart_if_updated(ctx, script, stamp)
+
+
+def file_stamp(path: Path) -> Optional[Tuple[int, int]]:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_ino, st.st_mtime_ns
+
+
+def restart_if_updated(ctx: Context, script: Path,
+                       stamp: Optional[Tuple[int, int]]) -> Optional[Tuple[int, int]]:
+    """Re-exec the monitor when its script changes (git pull, init) so updates take effect."""
+    new = file_stamp(script)
+    if new is None or new == stamp:
+        return stamp
+    try:
+        compile(script.read_bytes(), str(script), "exec")
+    except (OSError, SyntaxError, ValueError) as exc:
+        ctx.warn("{} changed but can't be loaded ({}); still running the previous "
+                 "version".format(script, exc))
+        return new
+    ctx.note("{} changed; restarting the monitor".format(script))
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(sys.executable, [sys.executable, str(script)] + sys.argv[1:])
+    return new  # not reached
 
 
 def monitor_service(ctx: Context, enable: bool) -> int:

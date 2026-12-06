@@ -672,6 +672,29 @@ class ScriptTests(unittest.TestCase):
             write.assert_not_called()
         self.assertIn("SystemMaxUse=100M", periscope.JOURNAL_CONF)
 
+    def test_monitor_restarts_itself_when_its_script_changes(self):
+        script = Path(self.dir.name) / "periscope"
+        script.write_text("x = 1\n")
+        stamp = periscope.file_stamp(script)
+        err = io.StringIO()
+        ctx = periscope.Context(color="never", err=err)
+        with mock.patch.object(periscope.os, "execv") as execv:
+            self.assertEqual(periscope.restart_if_updated(ctx, script, stamp), stamp)
+            execv.assert_not_called()  # unchanged
+
+            script.write_text("x = (\n")  # a broken or half-written update
+            os.utime(script, ns=(1, 1))
+            broken = periscope.restart_if_updated(ctx, script, stamp)
+            execv.assert_not_called()
+            self.assertIn("still running the previous version", err.getvalue())
+
+            script.write_text("x = 2\n")
+            os.utime(script, ns=(2, 2))
+            with mock.patch.object(periscope.sys, "argv", ["periscope", "--host=", "monitor"]):
+                periscope.restart_if_updated(ctx, script, broken)
+            execv.assert_called_once_with(
+                sys.executable, [sys.executable, str(script), "--host=", "monitor"])
+
     def test_monitor_announces_once_reminds_later_and_reports_recovery(self):
         issues = {"problem: a": "a is down"}
         step = periscope.monitor_step
