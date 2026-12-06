@@ -71,7 +71,8 @@ Change the VNC password.
 It applies to new connections.
 .TP
 .BR install " [\fB\-\-vnc\-password\-stdin\fR]"
-Install Google Chrome and TigerVNC, set a VNC password if there is none, and
+Install Google Chrome, TigerVNC and, if available, Openbox, set a VNC password
+if there is none, and
 install, enable and start the services.
 Running it again changes only what is missing or outdated.
 .TP
@@ -85,14 +86,28 @@ also delete the Chrome profile and the VNC password.
 .B vnc
 periscope\-vnc.service, the virtual display :99 with VNC on 127.0.0.1:5900.
 .TP
+.B wm
+periscope\-wm.service, the Openbox window manager on display :99.
+It is optional, and
+.B install
+leaves it out if the host has no openbox package.
+.TP
 .B chrome
 periscope\-chrome.service, Chrome with DevTools on 127.0.0.1:9222.
-It depends on
+.PP
+.B wm
+and
+.B chrome
+depend on
 .BR vnc ,
 so stopping or restarting
 .B vnc
-also stops or restarts
-.BR chrome .
+also stops or restarts them.
+Restarting
+.B wm
+leaves
+.B chrome
+running.
 .SH OPTIONS
 These options are accepted before or after the command.
 .TP

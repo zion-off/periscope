@@ -39,7 +39,7 @@ If you leave out HOST, `init` asks for it and lists the hosts in your SSH config
 
 1. It checks that the host meets the requirements above.
 2. It copies itself to `~/.local/bin/periscope` on the host.
-3. It runs `periscope install` on the host. That installs Google Chrome and TigerVNC, sets a VNC password, and installs, enables and starts the two systemd services.
+3. It runs `periscope install` on the host. That installs Google Chrome, TigerVNC and the Openbox window manager, sets a VNC password, and installs, enables and starts the systemd services.
 4. It saves HOST as your default host in `~/.config/periscope/config`.
 5. It opens an SSH tunnel and checks that VNC and Chrome answer through it.
 
@@ -54,6 +54,8 @@ periscope view
 ```
 
 `view` starts the tunnel if needed and opens `vnc://127.0.0.1:5901` in your VNC viewer, which is Screen Sharing on macOS. When the viewer asks for a password, enter the VNC password and leave any username field empty. Screen Sharing offers to save the password in your keychain, so it asks only once. You then see Chrome on the host's virtual display. If you close Chrome's last window, systemd starts Chrome again with the same profile.
+
+New Chrome windows open full-screen on top of the others. Switch between windows with Option+Tab, because Screen Sharing sends Option as Alt and the window manager switches windows on Alt+Tab. You can also drag a window by the empty part of its tab strip. Chrome on the host runs on Linux, so its keyboard shortcuts use Control, not Command. For example, Control+T opens a tab and Control+Shift+W closes a window.
 
 The tunnel runs in the background until you stop it with `periscope tunnel stop`. While it runs, it forwards two ports from the host to your machine: VNC on local port 5901 and DevTools on local port 9222.
 
@@ -98,6 +100,8 @@ options.debugger_address = "127.0.0.1:9222"
 driver = webdriver.Chrome(options=options)
 ```
 
+You can use the browser while a script runs. Work in your own tab or window, and leave the script's tab alone. The script sends its clicks and keystrokes to its own page over DevTools, so your typing doesn't reach its page and its typing doesn't reach yours. If you click or navigate in the script's tab, its next step can fail. Logins are shared, so if you sign out of a site, the script is signed out too. The script keeps full speed while its tab is behind yours, because periscope starts Chrome with background throttling turned off.
+
 Close only the pages your script opened. In Puppeteer, end with `browser.disconnect()` and never `browser.close()`, because `close()` shuts down the shared Chrome for everyone. Install `puppeteer-core` rather than `puppeteer`, and with Playwright skip `playwright install`, because neither needs its own copy of Chromium. The `examples/` directory has runnable versions of these scripts.
 
 ## Commands
@@ -137,10 +141,13 @@ Only `host` is required. Host commands go to the host given by `--host`. Without
 
 ## What runs on the host
 
-Periscope installs two systemd services. Both run as the user who ran `install`, start at boot, and restart if they exit.
+Periscope installs three systemd services. They run as the user who ran `install`, start at boot, and restart if they exit.
 
 - `periscope-vnc.service` runs TigerVNC's `Xvnc` server, which provides the virtual display `:99` and serves it over VNC on `127.0.0.1:5900`.
-- `periscope-chrome.service` runs Chrome on that display, with DevTools on `127.0.0.1:9222`. It depends on `periscope-vnc`, so stopping or restarting `vnc` also stops or restarts `chrome`.
+- `periscope-wm.service` runs the Openbox window manager on that display. It is optional. If the host's package manager has no `openbox` package, `install` warns and leaves this service out. Chrome then still fills the display, but its windows can't be switched.
+- `periscope-chrome.service` runs Chrome on that display, with DevTools on `127.0.0.1:9222`. Chrome starts with flags that stop it from slowing down tabs and windows that aren't in front, so scripts keep full speed while you use another tab.
+
+The window manager and Chrome both depend on `periscope-vnc`, so stopping or restarting `vnc` also stops or restarts them. Chrome doesn't depend on the window manager, so restarting `wm` leaves Chrome and its tabs alone.
 
 Periscope keeps its files on the host in three places:
 
