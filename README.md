@@ -43,7 +43,7 @@ If you leave out HOST, `init` asks for it and lists the hosts in your SSH config
 4. It saves HOST as your default host in `~/.config/periscope/config`.
 5. It opens an SSH tunnel and checks that VNC and Chrome answer through it.
 
-`init` asks you to choose a VNC password of 6 to 8 characters, or generates one if you press Enter. VNC itself uses only the first 8 characters of a password. If `init` generates the password, it prints it once at the end, so save it somewhere. If the host already has a password, `init` keeps it. You can run `init` again at any time. It changes only what is missing or outdated, and it updates the host to your version of periscope.
+`init` asks you to choose a VNC password of 6 to 8 characters, or generates one if you press Enter. VNC itself uses only the first 8 characters of a password. If `init` generates the password, it prints it once at the end, so save it somewhere. If the host already has a password, `init` keeps it. You can run `init` again at any time. It changes only what is missing or outdated, and it updates the host to your version of periscope. If periscope on the host is a link into a git checkout there (`make install`), `init` leaves it alone, and you update it with `git pull` instead.
 
 If your SSH host entry has `LocalForward` lines, the tunnel opens those forwards too, and they fail if another SSH session already holds the same ports. Periscope warns about this. A second `Host` entry for the same machine without the forwards avoids the problem.
 

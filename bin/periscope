@@ -2463,14 +2463,20 @@ def preflight(ctx: Context, remote: Remote) -> Dict[str, str]:
 
 
 def deploy(ctx: Context, remote: Remote) -> None:
-    """Copy this script to the host as remote_command."""
+    """Copy this script to the host as remote_command, unless that links to a checkout."""
     data = Path(__file__).resolve().read_bytes()
-    script = ('dest={}; mkdir -p "$(dirname "$dest")" && cat > "$dest.tmp" && '
+    # A symlink means the host runs periscope from its own checkout (`make install`) and
+    # updates it with git pull; replacing the link with a copy would silently freeze it.
+    script = ('dest={}; if [ -L "$dest" ]; then echo "linked $(readlink -f "$dest")"; exit 0; fi; '
+              'mkdir -p "$(dirname "$dest")" && cat > "$dest.tmp" && '
               'chmod 755 "$dest.tmp" && mv -f "$dest.tmp" "$dest"').format(remote.command)
     res = remote.call(script, input=data, capture=True)
     remote.raise_for_transport(res)
     if res.returncode != 0:
         raise CLIError("copying periscope to {} failed: {}".format(remote.host, res.stderr.strip()))
+    if res.stdout.startswith("linked "):
+        ctx.note("  not copied: {} links to {} on {}; update it there (git pull)".format(
+            remote.command, res.stdout[len("linked "):].strip(), remote.host))
 
 
 def ask_host(settings: Settings) -> str:

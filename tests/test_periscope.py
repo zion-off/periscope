@@ -422,6 +422,19 @@ class ClientTests(unittest.TestCase):
             self.assertIsNone(run.call_args.kwargs["env"])  # inherit the environment as is
             self.assertEqual(os.environ["TERM"], "xterm-ghostty")  # ours is untouched
 
+    def test_deploy_leaves_a_linked_install_alone(self):
+        settings = periscope.Settings(host="h", local_vnc_port=5901, local_cdp_port=9222,
+                                      remote_command="~/.local/bin/periscope", sources={},
+                                      path=Path("/x"))
+        err = io.StringIO()
+        remote = periscope.Remote(periscope.Context(color="never", err=err), settings)
+        linked = mock.Mock(returncode=0, stdout="linked /home/u/periscope/bin/periscope\n")
+        with mock.patch.object(remote, "call", return_value=linked) as call:
+            periscope.deploy(remote.ctx, remote)
+        self.assertIn('if [ -L "$dest" ]', call.call_args.args[0])
+        self.assertIn("not copied", err.getvalue())
+        self.assertIn("/home/u/periscope/bin/periscope", err.getvalue())
+
     def test_remote_requires_a_host(self):
         settings = periscope.Settings(host=None, local_vnc_port=1, local_cdp_port=2,
                                       remote_command="x", sources={}, path=Path("/x"))

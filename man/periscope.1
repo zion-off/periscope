@@ -32,6 +32,9 @@ accepts.
 If HOST is omitted,
 .B init
 asks for it.
+If periscope on HOST is a symbolic link, such as one made by
+.BR "make install" ,
+it is not replaced.
 .TP
 .BR view " [\fB\-\-no\-tunnel\fR] [\fB\-\-print\-url\fR]"
 Open the shared Chrome in the VNC viewer, starting the tunnel if needed.
