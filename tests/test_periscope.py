@@ -410,6 +410,18 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(remote.cli(["logs", "--since", "1 hour ago"]),
                          "~/.local/bin/periscope --host= logs --since '1 hour ago'")
 
+    def test_remote_tty_sessions_use_a_term_the_host_knows(self):
+        settings = periscope.Settings(host="h", local_vnc_port=5901, local_cdp_port=9222,
+                                      remote_command="x", sources={}, path=Path("/x"))
+        remote = periscope.Remote(periscope.Context(color="never"), settings)
+        with mock.patch.dict(os.environ, {"TERM": "xterm-ghostty"}), \
+                mock.patch.object(periscope.subprocess, "run") as run:
+            remote.call("x logs", tty=True)
+            self.assertEqual(run.call_args.kwargs["env"]["TERM"], "xterm-256color")
+            remote.call("x status", tty=False)
+            self.assertIsNone(run.call_args.kwargs["env"])  # inherit the environment as is
+            self.assertEqual(os.environ["TERM"], "xterm-ghostty")  # ours is untouched
+
     def test_remote_requires_a_host(self):
         settings = periscope.Settings(host=None, local_vnc_port=1, local_cdp_port=2,
                                       remote_command="x", sources={}, path=Path("/x"))

@@ -92,6 +92,7 @@ DEFAULTS = {
     "remote_command": "~/.local/bin/periscope",
 }
 SSH_OPTIONS = ["-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR", "-o", "ServerAliveInterval=30"]
+REMOTE_TERM = "xterm-256color"  # TERM for interactive sessions on the host
 
 PROBE_TIMEOUT = 2.0  # seconds per network probe
 READY_TIMEOUT = 30.0  # seconds to wait for services after start/restart
@@ -484,10 +485,16 @@ class Remote:
     def call(self, remote_cmd: str, *, tty: bool = False, input: Optional[bytes] = None,
              capture: bool = False) -> subprocess.CompletedProcess:
         cmd = self.ssh_cmd(remote_cmd, tty=tty)
+        env = None
+        if tty:
+            # ssh sends our TERM for the remote PTY. The host may lack terminfo for newer
+            # terminals (xterm-ghostty, xterm-kitty, ...), which breaks `less` under
+            # journalctl. Every host has xterm-256color, and it only affects periscope's ssh.
+            env = dict(os.environ, TERM=REMOTE_TERM)
         if self.ctx.verbose:
             self.ctx.trace(cmd)
         try:
-            res = subprocess.run(cmd, input=input,
+            res = subprocess.run(cmd, input=input, env=env,
                                  stdout=subprocess.PIPE if capture else None,
                                  stderr=subprocess.PIPE if capture else None)
         except FileNotFoundError:
