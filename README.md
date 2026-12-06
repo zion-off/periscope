@@ -104,6 +104,14 @@ You can use the browser while a script runs. Work in your own tab or window, and
 
 Close only the pages your script opened. In Puppeteer, end with `browser.disconnect()` and never `browser.close()`, because `close()` shuts down the shared Chrome for everyone. Install `puppeteer-core` rather than `puppeteer`, and with Playwright skip `playwright install`, because neither needs its own copy of Chromium. The `examples/` directory has runnable versions of these scripts.
 
+### Scripts that run for days
+
+Two things can interrupt a script that runs for a long time. If Chrome reaches its memory cap (see [Memory](#memory)), the kernel kills one tab's renderer, and if that tab is the script's page, every call on the page fails from then on. If Chrome itself exits, systemd starts it again within a few seconds with the same profile and logins, but the script's connection is gone. `examples/playwright_long_running.py` recovers from both: when a step fails, it opens a new page, reconnecting first if Chrome went away, and runs the step again. Write your steps so that running one again from the start is safe.
+
+Use a recent Playwright, which needs Python 3.10 or newer. Playwright 1.48, the newest release that installs on Python 3.8, can't attach to a Chrome that has a crashed tab (one showing "Aw, Snap!") until someone reloads or closes that tab. Playwright 1.65 attaches without trouble.
+
+Other programs on the host can run their own Chrome, headless or not, alongside the shared one. Give it its own profile, which Playwright's `launch()` does by default, and a DevTools port other than 9222. Don't stop it with `pkill chrome` or `killall chrome`, because those kill the shared Chrome too.
+
 ## Commands
 
 Run `periscope --help` for the full list and `periscope COMMAND --help` for each command's options. `man periscope` covers the same ground.
@@ -119,6 +127,7 @@ Run `periscope --help` for the full list and `periscope COMMAND --help` for each
 | `start`, `stop`, `restart [SERVICE]` | host | Controls the services. |
 | `logs [SERVICE] [-f]` | host | Shows service logs from the systemd journal. |
 | `update [--check]` | host | Upgrades Chrome and restarts it. |
+| `memory [SIZE]` | host | Shows Chrome's memory use, or changes its cap. |
 | `vnc-password` | host | Changes the VNC password. |
 | `install` | host | Installs the packages and services. `init` runs it for you. |
 | `uninstall [--purge]` | host | Stops and removes the services. |
@@ -154,6 +163,22 @@ Periscope keeps its files on the host in three places:
 - The Chrome profile is in `~/.local/share/periscope/chrome-profile`.
 - The VNC password is in `~/.config/periscope/vnc-passwd`. `Xvnc` reads that file for every new connection, so a password change needs no restart.
 - The unit files are in `/etc/systemd/system/`. `install` generates them from templates in `bin/periscope`, so edit the templates and run `periscope install` instead of editing the unit files.
+
+## Memory
+
+Chrome's memory is capped, so a tab that leaks memory can't use up the host's memory and slow down or kill other programs. The default cap is 4 GiB, or half the memory on hosts with less than 8 GiB. That holds a handful of heavy tabs with room to spare. Chrome and all its processes count toward the cap, and other programs on the host don't.
+
+When Chrome reaches the cap, the kernel kills the Chrome process it scores highest, which is almost always the renderer of a busy tab. That tab shows "Aw, Snap!" until you reload it, and the browser and the other tabs keep running. If the kernel kills the browser process itself, systemd starts Chrome again within a few seconds, with the same profile and its logins, but the open tabs close.
+
+`periscope memory` shows how much memory Chrome uses, its cap, how many times it has reached the cap since it last started, and how much memory the host has available. `periscope status` shows the same line, and warns when Chrome uses more than 90% of its cap, has reached it, or the host is low on memory. To change the cap, pass a size:
+
+```sh
+periscope memory 6G     # or 25% of the host's memory, or infinity for no cap
+```
+
+The new cap applies at once, and Chrome keeps running. If Chrome already uses more than the new cap, the kernel frees memory and may crash tabs to get under it. `periscope install --chrome-memory SIZE` sets the cap too, and without that option `install` keeps the current one.
+
+The cap is systemd's `MemoryMax=` setting on `periscope-chrome.service`. It works with cgroup v1, which Ubuntu 20.04 uses, and with cgroup v2.
 
 ## Security
 

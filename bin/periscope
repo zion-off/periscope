@@ -90,6 +90,18 @@ SSH_OPTIONS = ["-o", "ConnectTimeout=10", "-o", "LogLevel=ERROR", "-o", "ServerA
 PROBE_TIMEOUT = 2.0  # seconds per network probe
 READY_TIMEOUT = 30.0  # seconds to wait for services after start/restart
 LOW_DISK_BYTES = 2 * 1024 ** 3
+# Chrome's memory cap, in systemd's syntax (`MemoryMax=`). 4 GiB holds a handful
+# of heavy tabs with room to spare. On hosts with less than SMALL_HOST_BYTES of
+# RAM the default is half of it instead.
+DEFAULT_CHROME_MEMORY = "4G"
+SMALL_HOST_BYTES = 8 * 1024 ** 3
+SMALL_HOST_CHROME_MEMORY = "50%"
+SMALL_CHROME_MEMORY_BYTES = 1024 ** 3  # warn below this: Chrome alone needs a few hundred MiB
+NEAR_CAP_FRACTION = 0.9  # warn when Chrome uses this much of its cap
+LOW_HOST_MEMORY_FRACTION = 0.1  # warn when less than this much of the host's RAM is available
+# Unit settings that systemd applies to a running service on `daemon-reload`, so
+# changing only these doesn't need a restart (which would close every tab).
+LIVE_UNIT_KEYS = ("MemoryMax=", "OOMPolicy=")
 VNC_PASSWORD_MIN, VNC_PASSWORD_MAX = 6, 8
 
 EXIT_OK = 0
@@ -173,6 +185,14 @@ Environment=DISPLAY={display}
 ExecStart={chrome} --user-data-dir={profile} --remote-debugging-port={cdp_port} --password-store=basic --no-first-run --no-default-browser-check --start-maximized --window-position=0,0 --window-size={window_size} --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding
 Restart=always
 RestartSec=2
+# Chrome and all its processes may use at most this much memory, so a leaking
+# tab can't take memory from the rest of the host. At the cap the kernel kills
+# the process inside Chrome that it scores highest, which is almost always one
+# tab's renderer: that tab shows "Aw, Snap!" and the browser keeps running.
+# OOMPolicy=continue stops systemd from stopping the whole service when that
+# happens. Change the cap with `periscope memory SIZE`.
+MemoryMax={chrome_memory}
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target
@@ -649,14 +669,190 @@ def with_dependents(services: Sequence[Service], installed: Sequence[Service]) -
     return list(services)
 
 
-def render_unit(service: Service, user: pwd.struct_passwd, binaries: Dict[str, str]) -> str:
+def render_unit(service: Service, user: pwd.struct_passwd, binaries: Dict[str, str],
+                chrome_memory: str = DEFAULT_CHROME_MEMORY) -> str:
     """Render a unit file. `binaries` maps "xvnc" and "openbox" to their paths."""
     return UNIT_TEMPLATES[service.name].format(
         user=user.pw_name, display=DISPLAY, geometry=GEOMETRY, depth=DEPTH,
         window_size=GEOMETRY.replace("x", ","),
         localhost=LOCALHOST, vnc_port=VNC_PORT, cdp_port=CDP_PORT,
         xvnc=binaries.get("xvnc", ""), openbox=binaries.get("openbox", ""),
-        vnc_passwd=vnc_passwd_file(user), chrome=CHROME_BIN, profile=profile_dir(user))
+        vnc_passwd=vnc_passwd_file(user), chrome=CHROME_BIN, profile=profile_dir(user),
+        chrome_memory=chrome_memory)
+
+
+def needs_restart(old: Optional[str], new: str) -> bool:
+    """Whether replacing unit text `old` with `new` needs a restart to take effect.
+
+    Comments and LIVE_UNIT_KEYS take effect on `daemon-reload`; anything else
+    needs the service restarted.
+    """
+    def significant(text: str) -> List[str]:
+        return [line for line in text.splitlines()
+                if line.strip() and not line.startswith("#") and not line.startswith(LIVE_UNIT_KEYS)]
+    return old is None or significant(old) != significant(new)
+
+
+# ---------------------------------------------------------------------------
+# Memory
+# ---------------------------------------------------------------------------
+
+SIZE_RE = re.compile(r"^(\d+(?:\.\d+)?)([KMGT%]?)$")
+SIZE_FACTORS = {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}
+
+
+def parse_size(text: str) -> str:
+    """Check a memory cap and return it in systemd's syntax: 4G, 3500M, 25% or infinity.
+
+    Accepts a trailing B or iB (4GB, 4GiB) and lowercase suffixes, as people
+    write sizes that way. An argparse type, so a bad value is a usage error.
+    """
+    value = text.strip()
+    if value.lower() == "infinity":
+        return "infinity"
+    value = re.sub(r"(?i)(?<=[kmgt])i?b$", "", value).upper()
+    match = SIZE_RE.match(value)
+    if not match or float(match.group(1)) <= 0 or (
+            match.group(2) == "%" and float(match.group(1)) > 100):
+        raise argparse.ArgumentTypeError(
+            "invalid size {!r}: use a number of bytes with K, M, G or T (like 4G), a percentage of "
+            "the host's memory (like 25%), or infinity for no cap".format(text))
+    return value
+
+
+def size_bytes(size: str, total: Optional[int]) -> Optional[int]:
+    """The number of bytes a size from parse_size stands for, or None for infinity."""
+    match = SIZE_RE.match(size)
+    if not match:
+        return None
+    number, suffix = float(match.group(1)), match.group(2)
+    if suffix == "%":
+        return int(total * number / 100) if total else None
+    return int(number * SIZE_FACTORS[suffix])
+
+
+def meminfo(path: str = "/proc/meminfo") -> Dict[str, int]:
+    """MemTotal and MemAvailable from /proc/meminfo, in bytes. Empty if unreadable."""
+    info = {}
+    try:
+        with open(path) as fh:
+            for line in fh:
+                key, _, rest = line.partition(":")
+                if key in ("MemTotal", "MemAvailable"):
+                    info[key] = int(rest.split()[0]) * 1024
+    except (OSError, ValueError, IndexError):
+        return {}
+    return info
+
+
+def default_chrome_memory(total: Optional[int]) -> str:
+    return SMALL_HOST_CHROME_MEMORY if total and total < SMALL_HOST_BYTES else DEFAULT_CHROME_MEMORY
+
+
+def unit_memory_setting(text: Optional[str]) -> Optional[str]:
+    """The MemoryMax= value in a unit file's text, or None if it has none."""
+    match = re.search(r"^MemoryMax=(\S+)\s*$", text or "", re.MULTILINE)
+    return match.group(1) if match else None
+
+
+def read_text(path: Path) -> Optional[str]:
+    try:
+        return path.read_text()
+    except OSError:
+        return None
+
+
+def to_bytes(value: Optional[str]) -> Optional[int]:
+    """A byte count from `systemctl show`, or None for infinity, [not set] or unknown."""
+    if value and value.isdigit() and int(value) < 2 ** 63:
+        return int(value)
+    return None
+
+
+def cgroup_oom_kills(control_group: str) -> Optional[int]:
+    """How many processes the kernel killed for reaching the cgroup's memory cap.
+
+    Reads memory.events on cgroup v2 and memory.oom_control on v1. The count
+    starts again at 0 whenever the service restarts.
+    """
+    if not control_group:
+        return None
+    for path in ("/sys/fs/cgroup{}/memory.events".format(control_group),
+                 "/sys/fs/cgroup/memory{}/memory.oom_control".format(control_group)):
+        try:
+            with open(path) as fh:
+                for line in fh:
+                    key, _, value = line.partition(" ")
+                    if key == "oom_kill":
+                        return int(value)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def gather_memory(ctx: Context, chrome: Service) -> Dict[str, Any]:
+    """Raw facts about Chrome's memory and the host's. Read-only."""
+    names = ("MemoryCurrent", "MemoryMax", "MemoryLimit", "ControlGroup")
+    cmd = ["systemctl", "show", chrome.unit] + ["--property=" + n for n in names]
+    props = parse_properties(ctx.run(cmd, mutating=False, capture=True).stdout)
+    info = meminfo()
+    return {
+        "setting": unit_memory_setting(read_text(UNIT_DIR / chrome.unit)),
+        "current": to_bytes(props.get("MemoryCurrent")),
+        # systemd applies MemoryMax as the cgroup v1 limit too; MemoryLimit is the old name.
+        "cap": to_bytes(props.get("MemoryMax")) or to_bytes(props.get("MemoryLimit")),
+        "oom_kills": cgroup_oom_kills(props.get("ControlGroup", "")),
+        "host_total": info.get("MemTotal"),
+        "host_available": info.get("MemAvailable"),
+    }
+
+
+def memory_report(mem: Dict[str, Any], *, installed: bool = True) -> Tuple[Dict[str, Any], List[str]]:
+    """Turn gather_memory's facts into a report and warnings. A pure function."""
+    warnings = []
+    current, cap, kills = mem.get("current"), mem.get("cap"), mem.get("oom_kills")
+    total, available = mem.get("host_total"), mem.get("host_available")
+    if installed and cap is None:
+        # Units from before periscope capped memory have no MemoryMax line to edit.
+        fix = "{} install".format(PROG) if mem.get("setting") is None else "{} memory SIZE".format(PROG)
+        warnings.append("Chrome has no memory cap, so a leaking tab can use all of the host's "
+                        "memory (run `{}`)".format(fix))
+    if current is not None and cap and current >= cap * NEAR_CAP_FRACTION:
+        warnings.append("Chrome uses {} of its {} memory cap; at the cap a tab crashes (close "
+                        "tabs, or raise the cap with `{} memory SIZE`)".format(
+                            human_bytes(current), human_bytes(cap), PROG))
+    if kills:
+        warnings.append("Chrome has reached its memory cap {} time(s) since it started, and each "
+                        "time the kernel killed one of its processes, usually a tab, which then "
+                        "shows \"Aw, Snap!\" (see `{} memory`)".format(kills, PROG))
+    if total and available is not None and available < total * LOW_HOST_MEMORY_FRACTION:
+        warnings.append("the host has only {} of {} memory available".format(
+            human_bytes(available), human_bytes(total)))
+    report = {
+        "chrome_bytes": current,
+        "cap_bytes": cap,
+        "cap_setting": mem.get("setting"),
+        "cap_reached": kills,
+        "host_total_bytes": total,
+        "host_available_bytes": available,
+    }
+    return report, warnings
+
+
+def memory_rows(report: Dict[str, Any]) -> List[Tuple[str, str]]:
+    cap = report["cap_bytes"]
+    if cap:
+        chrome = "{} of its {} cap".format(human_bytes(report["chrome_bytes"]), human_bytes(cap))
+        if report["cap_setting"] and report["cap_setting"] != str(cap):
+            chrome += " (MemoryMax={})".format(report["cap_setting"])
+        if report["cap_reached"] is not None:
+            chrome += ", reached {} time{}".format(
+                report["cap_reached"], "" if report["cap_reached"] == 1 else "s")
+    else:
+        chrome = "{}, no cap".format(human_bytes(report["chrome_bytes"]))
+    host = "{} of {} available".format(human_bytes(report["host_available_bytes"]),
+                                       human_bytes(report["host_total_bytes"]))
+    return [("Memory", "Chrome {}; host {}".format(chrome, host))]
 
 
 def parse_properties(text: str) -> Dict[str, str]:
@@ -740,6 +936,7 @@ def gather(ctx: Context) -> Dict[str, Any]:
         "disk_free_bytes": shutil.disk_usage(user.pw_dir).free,
         "vnc_password_set": vnc_passwd_file(user).is_file(),
         "fonts_missing": fonts_missing(),
+        "memory": gather_memory(ctx, next(s for s in SERVICES if s.name == "chrome")),
     }
     raw["vnc_banner"], raw["vnc_refused"] = vnc_probe()
     if raw["profile_exists"]:
@@ -813,6 +1010,9 @@ def build_report(raw: Dict[str, Any]) -> Dict[str, Any]:
     free = raw["disk_free_bytes"]
     if free is not None and free < LOW_DISK_BYTES:
         warnings.append("only {} of disk space left".format(human_bytes(free)))
+    chrome_installed = raw["units"]["chrome"].get("LoadState") == "loaded"
+    memory, memory_warnings = memory_report(raw.get("memory") or {}, installed=chrome_installed)
+    warnings += memory_warnings
 
     return {
         "version": __version__,
@@ -838,6 +1038,7 @@ def build_report(raw: Dict[str, Any]) -> Dict[str, Any]:
             "size_bytes": raw["profile_bytes"],
             "disk_free_bytes": free,
         },
+        "memory": memory,
         "problems": problems,
         "warnings": warnings,
     }
@@ -885,6 +1086,8 @@ def render_status(report: Optional[Dict[str, Any]], style: Style, *, where: str 
         rows.append(("Profile", "{}, {}, {} free on disk".format(
             prof["path"], human_bytes(prof["size_bytes"]) if prof["exists"] else "not created yet",
             human_bytes(prof["disk_free_bytes"]))))
+        if report.get("memory"):  # absent from hosts running an older periscope
+            rows += memory_rows(report["memory"])
 
     rows += list(extra_rows)
     width = max([len(label) for label, _ in rows] or [0])
@@ -1119,6 +1322,58 @@ def cmd_update(ctx: Context, args: argparse.Namespace, settings: Settings) -> in
     return wait_ready(ctx, chrome)
 
 
+def warn_small_cap(ctx: Context, size: str) -> None:
+    cap = size_bytes(size, meminfo().get("MemTotal"))
+    if cap is not None and cap < SMALL_CHROME_MEMORY_BYTES:
+        ctx.warn("a memory cap of {} ({}) leaves Chrome little room; tabs will crash "
+                 "often".format(size, human_bytes(cap)))
+
+
+def cmd_memory(ctx: Context, args: argparse.Namespace, settings: Settings) -> int:
+    require_host_platform()
+    chrome = next(s for s in SERVICES if s.name == "chrome")
+    path = UNIT_DIR / chrome.unit
+    text = read_text(path)
+    if args.size is None:
+        installed = text is not None
+        report, warnings = memory_report(gather_memory(ctx, chrome), installed=installed)
+        if args.json:
+            json.dump(report, ctx.out, indent=2)
+            ctx.out.write("\n")
+        elif not ctx.quiet:
+            for label, value in memory_rows(report):
+                print("{}  {}".format(label, value), file=ctx.out)
+            for warning in warnings:
+                print("{} {}".format(ctx.style("warn", "warning:"), warning), file=ctx.out)
+        return EXIT_OK
+
+    if text is None:
+        raise CLIError("{} is not installed (run `{} install --chrome-memory {}`)".format(
+            chrome.unit, PROG, args.size))
+    old = unit_memory_setting(text)
+    if old is None:
+        # A unit from before periscope managed memory: install adds the setting.
+        raise CLIError("{} has no memory cap yet; run `{} install --chrome-memory {}`".format(
+            chrome.unit, PROG, args.size))
+    warn_small_cap(ctx, args.size)
+    if old == args.size:
+        ctx.note("chrome memory cap: already {}".format(args.size))
+        return EXIT_OK
+    current = gather_memory(ctx, chrome)["current"]
+    cap = size_bytes(args.size, meminfo().get("MemTotal"))
+    if current is not None and cap is not None and current >= cap:
+        ctx.warn("Chrome already uses {}, more than the new cap of {}; the kernel will free "
+                 "memory and may crash tabs to get under it".format(
+                     human_bytes(current), human_bytes(cap)))
+    new = re.sub(r"^MemoryMax=\S+\s*$", "MemoryMax=" + args.size, text, flags=re.MULTILINE)
+    write_root_file(ctx, path, new)
+    # systemd applies MemoryMax to the running service on reload; no restart.
+    ctx.run(as_root(["systemctl", "daemon-reload"]))
+    ctx.note("chrome memory cap: {} (was {}); applied without restarting Chrome".format(
+        args.size, old))
+    return EXIT_OK
+
+
 def read_password(args: argparse.Namespace, *, allow_generate: bool = False) -> Tuple[str, bool]:
     """Get a VNC password from stdin (--vnc-password-stdin) or a prompt.
 
@@ -1307,35 +1562,48 @@ def cmd_install(ctx: Context, args: argparse.Namespace, settings: Settings) -> i
                      WM_PACKAGE))
     binaries = {"xvnc": xvnc, "openbox": openbox or ""}
     wanted = [s for s in SERVICES if s.name not in OPTIONAL_SERVICES or openbox]
+    # Keep the cap from an earlier install unless told otherwise.
+    old_memory = unit_memory_setting(read_text(UNIT_DIR / chrome.unit))
+    chrome_memory = (args.chrome_memory or old_memory
+                     or default_chrome_memory(meminfo().get("MemTotal")))
+    warn_small_cap(ctx, chrome_memory)
 
     if not ctx.dry_run:
         profile_dir(user).parent.mkdir(parents=True, exist_ok=True)
-    changed = []
+    changed, restart = [], []
     for svc in wanted:
         dest = UNIT_DIR / svc.unit
-        new = render_unit(svc, user, binaries)
-        old = dest.read_text() if dest.exists() else None
+        new = render_unit(svc, user, binaries, chrome_memory)
+        old = read_text(dest)
         if old != new:
             write_root_file(ctx, dest, new)
             changed.append(svc)
+            if needs_restart(old, new):
+                restart.append(svc)
     units = [s.unit for s in wanted]
     if changed:
         ctx.run(as_root(["systemctl", "daemon-reload"]))
     ctx.run(as_root(["systemctl", "enable", "--quiet"] + units))
-    # Restart only the services whose units changed (systemd restarts their
-    # dependents too), then start any that aren't running. Unchanged running
-    # services are left alone, so open VNC sessions stay connected.
-    if changed:
-        ctx.run(as_root(["systemctl", "restart"] + [s.unit for s in changed]))
+    # Restart only the services whose units changed in a way that needs it
+    # (systemd restarts their dependents too), then start any that aren't
+    # running. daemon-reload has already applied changes to the memory cap, so
+    # those leave Chrome and its tabs alone, and unchanged running services
+    # keep open VNC sessions connected.
+    if restart:
+        ctx.run(as_root(["systemctl", "restart"] + [s.unit for s in restart]))
     ctx.run(as_root(["systemctl", "start"] + units))
     ctx.note("services: {}".format("installed or updated: " + ", ".join(s.unit for s in changed)
                                    if changed else "already up to date"))
+    if chrome_memory != old_memory:
+        ctx.note("chrome memory cap: {}{}".format(
+            chrome_memory, "" if chrome in restart or old_memory is None and chrome not in changed
+            else " (applied without restarting Chrome)"))
     if ctx.dry_run:
         return EXIT_OK
     code = wait_ready(ctx, wanted)
     # Chrome reads the font list when it starts. Restarting it closes open tabs,
     # so tell the user instead of doing it.
-    chrome_restarted = any(s.name in ("vnc", "chrome") for s in changed)
+    chrome_restarted = any(s.name in ("vnc", "chrome") for s in restart)
     if new_fonts and chrome_was_running and not chrome_restarted:
         ctx.note("fonts: installed; run `{} restart chrome` to use them (this closes open "
                  "tabs)".format(PROG))
@@ -1714,6 +1982,7 @@ HOST_COMMANDS = (
     ("restart", "restart the services"),
     ("logs", "show service logs"),
     ("update", "upgrade Chrome and restart it"),
+    ("memory", "show Chrome's memory use, or change its cap"),
     ("vnc-password", "change the VNC password"),
     ("install", "install the packages and services (run by `init`)"),
     ("uninstall", "stop and remove the services"),
@@ -1903,6 +2172,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-restart", action="store_true", help="upgrade, but don't restart Chrome")
     p.set_defaults(func=cmd_update)
 
+    p = command("memory", "Show how much memory Chrome uses, its cap and how often it reached\n"
+                          "the cap. With SIZE, change the cap; Chrome keeps running. Uses sudo.\n\n"
+                          "At the cap, the kernel kills one of Chrome's processes, usually the\n"
+                          "renderer of the tab using the most memory. That tab shows \"Aw, Snap!\"\n"
+                          "and the browser and other tabs keep running.")
+    p.add_argument("size", nargs="?", type=parse_size, metavar="SIZE",
+                   help="new cap: bytes with K, M, G or T (4G), a percentage of the host's "
+                        "memory (25%%), or infinity for no cap")
+    p.add_argument("--json", action="store_true", help="print as JSON")
+    p.set_defaults(func=cmd_memory)
+
     p = command("vnc-password", "Change the VNC password ({}-{} characters). It applies to new\n"
                                 "connections; nothing restarts. Prompts twice on a terminal.".format(
                                     VNC_PASSWORD_MIN, VNC_PASSWORD_MAX))
@@ -1917,6 +2197,11 @@ def build_parser() -> argparse.ArgumentParser:
                            "restarts only services whose unit files changed. Uses sudo.")
     p.add_argument("--vnc-password-stdin", dest="password_stdin", action="store_true",
                    help="set the VNC password from the first line of stdin")
+    p.add_argument("--chrome-memory", type=parse_size, metavar="SIZE",
+                   help="cap Chrome's memory, like 4G or 25%% (default: keep the current cap, "
+                        "or {} on a new install; {} on hosts with less than {} of RAM)".format(
+                            DEFAULT_CHROME_MEMORY, SMALL_HOST_CHROME_MEMORY.replace("%", "%%"),
+                            human_bytes(SMALL_HOST_BYTES)))
     p.set_defaults(func=cmd_install)
 
     p = command("uninstall", "Stop, disable and remove the services. Keeps the Chrome profile, the\n"

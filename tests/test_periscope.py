@@ -37,6 +37,8 @@ def healthy_raw():
         "disk_free_bytes": 50 * 1024 ** 3,
         "vnc_password_set": True,
         "fonts_missing": False,
+        "memory": {"setting": "4G", "current": 1024 ** 3, "cap": 4 * 1024 ** 3, "oom_kills": 0,
+                   "host_total": 32 * 1024 ** 3, "host_available": 12 * 1024 ** 3},
     }
 
 
@@ -267,6 +269,117 @@ class ServiceTests(unittest.TestCase):
 
     def test_parse_properties(self):
         self.assertEqual(periscope.parse_properties("A=1\nB=x=y\njunk\n"), {"A": "1", "B": "x=y"})
+
+
+GIB = 1024 ** 3
+
+
+class MemoryTests(unittest.TestCase):
+    def test_chrome_unit_caps_memory_and_survives_a_killed_tab(self):
+        self.assertIn("\nMemoryMax=4G\n", unit("chrome"))
+        self.assertIn("\nOOMPolicy=continue\n", unit("chrome"))
+        service = next(s for s in periscope.SERVICES if s.name == "chrome")
+        self.assertIn("\nMemoryMax=25%\n", periscope.render_unit(service, ALICE, BINARIES, "25%"))
+        self.assertNotIn("MemoryMax", unit("vnc") + unit("wm"))
+
+    def test_parse_size(self):
+        for text, want in (("4G", "4G"), ("4g", "4G"), ("4GB", "4G"), ("4GiB", "4G"),
+                           ("3500M", "3500M"), ("1.5G", "1.5G"), ("25%", "25%"),
+                           ("4294967296", "4294967296"), ("infinity", "infinity")):
+            self.assertEqual(periscope.parse_size(text), want, text)
+        for text in ("", "abc", "0", "0G", "-1G", "150%", "4X", "4 G"):
+            with self.assertRaises(periscope.argparse.ArgumentTypeError, msg=text):
+                periscope.parse_size(text)
+
+    def test_size_bytes(self):
+        self.assertEqual(periscope.size_bytes("4G", None), 4 * GIB)
+        self.assertEqual(periscope.size_bytes("512M", None), 512 * 1024 ** 2)
+        self.assertEqual(periscope.size_bytes("25%", 32 * GIB), 8 * GIB)
+        self.assertIsNone(periscope.size_bytes("25%", None))
+        self.assertIsNone(periscope.size_bytes("infinity", 32 * GIB))
+
+    def test_default_cap_is_4g_or_half_of_a_small_host(self):
+        self.assertEqual(periscope.default_chrome_memory(32 * GIB), "4G")
+        self.assertEqual(periscope.default_chrome_memory(8 * GIB), "4G")
+        self.assertEqual(periscope.default_chrome_memory(4 * GIB), "50%")
+        self.assertEqual(periscope.default_chrome_memory(None), "4G")
+
+    def test_unit_memory_setting(self):
+        self.assertEqual(periscope.unit_memory_setting(unit("chrome")), "4G")
+        self.assertIsNone(periscope.unit_memory_setting(unit("vnc")))
+        self.assertIsNone(periscope.unit_memory_setting(None))
+
+    def test_changing_only_the_cap_needs_no_restart(self):
+        service = next(s for s in periscope.SERVICES if s.name == "chrome")
+        old = unit("chrome")
+        self.assertFalse(periscope.needs_restart(old, periscope.render_unit(
+            service, ALICE, BINARIES, "8G")))
+        # Units from before periscope capped memory gain only the cap and comments.
+        uncapped = "\n".join(line for line in old.splitlines()
+                             if not line.startswith(periscope.LIVE_UNIT_KEYS + ("#",)))
+        self.assertFalse(periscope.needs_restart(uncapped, old))
+        self.assertTrue(periscope.needs_restart(old, old.replace("--no-first-run ", "")))
+        self.assertTrue(periscope.needs_restart(None, old))
+
+    def test_meminfo(self):
+        with tempfile.NamedTemporaryFile("w", delete=False) as fh:
+            fh.write("MemTotal:       32137600 kB\nMemFree: 1 kB\nMemAvailable:   11311448 kB\n")
+        self.addCleanup(os.unlink, fh.name)
+        self.assertEqual(periscope.meminfo(fh.name),
+                         {"MemTotal": 32137600 * 1024, "MemAvailable": 11311448 * 1024})
+        self.assertEqual(periscope.meminfo("/nonexistent"), {})
+
+    def test_to_bytes(self):
+        self.assertEqual(periscope.to_bytes("4294967296"), 4 * GIB)
+        for value in ("infinity", "[not set]", "18446744073709551615", "", None):
+            self.assertIsNone(periscope.to_bytes(value))
+
+    def test_healthy_memory_has_no_warnings(self):
+        report = periscope.build_report(healthy_raw())
+        self.assertEqual(report["warnings"], [])
+        self.assertEqual(report["memory"]["cap_bytes"], 4 * GIB)
+
+    def test_memory_warnings(self):
+        mem = healthy_raw()["memory"]
+        cases = (
+            (dict(cap=None), "no memory cap"),
+            (dict(current=int(3.9 * GIB)), "of its 4.0 GiB memory cap"),
+            (dict(oom_kills=2), "reached its memory cap 2 time(s)"),
+            (dict(host_available=GIB), "only 1.0 GiB of 32.0 GiB memory available"),
+        )
+        for change, text in cases:
+            _, warnings = periscope.memory_report(dict(mem, **change))
+            self.assertEqual(len(warnings), 1, change)
+            self.assertIn(text, warnings[0])
+
+    def test_missing_cap_suggests_the_command_that_can_set_it(self):
+        _, warnings = periscope.memory_report({"cap": None, "setting": None})
+        self.assertIn("run `periscope install`", warnings[0])
+        _, warnings = periscope.memory_report({"cap": None, "setting": "infinity"})
+        self.assertIn("run `periscope memory SIZE`", warnings[0])
+
+    def test_missing_cap_is_not_reported_when_chrome_is_not_installed(self):
+        _, warnings = periscope.memory_report({"cap": None}, installed=False)
+        self.assertEqual(warnings, [])
+
+    def test_memory_row(self):
+        report, _ = periscope.memory_report(dict(healthy_raw()["memory"], setting="25%"))
+        self.assertEqual(periscope.memory_rows(report), [(
+            "Memory", "Chrome 1.0 GiB of its 4.0 GiB cap (MemoryMax=25%), reached 0 times; "
+                      "host 12.0 GiB of 32.0 GiB available")])
+        report, _ = periscope.memory_report({"current": GIB})
+        self.assertIn("Chrome 1.0 GiB, no cap", periscope.memory_rows(report)[0][1])
+
+    def test_status_renders_memory_and_tolerates_older_hosts(self):
+        report = periscope.build_report(healthy_raw())
+        self.assertIn("Memory", periscope.render_status(report, periscope.Style(False)))
+        del report["memory"]
+        self.assertNotIn("Memory", periscope.render_status(report, periscope.Style(False)))
+
+    def test_memory_size_is_validated_by_the_parser(self):
+        code, _, err = run_main("--host=", "memory", "lots")
+        self.assertEqual(code, 2)
+        self.assertIn("invalid size", err)
 
 
 class PasswordTests(unittest.TestCase):

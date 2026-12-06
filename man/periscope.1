@@ -66,16 +66,38 @@ Show service logs from the systemd journal.
 .BR update " [\fB\-\-check\fR] [\fB\-\-no\-restart\fR]"
 Upgrade Google Chrome, then restart it.
 .TP
+.BR memory " [\fISIZE\fR] [\fB\-\-json\fR]"
+Show how much memory Chrome uses, its cap, how many times it reached the cap
+since it started, and how much memory the host has available.
+With
+.IR SIZE ,
+change the cap without restarting Chrome.
+.I SIZE
+is a number of bytes with K, M, G or T (4G), a percentage of the host's memory
+(25%), or
+.B infinity
+for no cap.
+At the cap, the kernel kills one of Chrome's processes, usually the renderer of
+the tab using the most memory.
+That tab shows \(lqAw, Snap!\(rq, and the browser and other tabs keep running.
+.TP
 .BR vnc\-password " [\fB\-\-stdin\fR]"
 Change the VNC password.
 It applies to new connections.
 .TP
-.BR install " [\fB\-\-vnc\-password\-stdin\fR]"
+.BR install " [\fB\-\-vnc\-password\-stdin\fR] [\fB\-\-chrome\-memory\fR \fISIZE\fR]"
 Install Google Chrome, TigerVNC and, if available, Openbox and fonts for
 non-Latin scripts and emoji.
 Set a VNC password if there is none, and install, enable and start the
 services.
 Running it again changes only what is missing or outdated.
+.B \-\-chrome\-memory
+sets Chrome's memory cap, as for
+.BR memory .
+Without it,
+.B install
+keeps the current cap, or sets 4G on a new install (50% on hosts with less
+than 8 GiB of memory).
 Chrome uses newly installed fonts after
 .BR "restart chrome" .
 .TP
@@ -97,6 +119,8 @@ leaves it out if the host has no openbox package.
 .TP
 .B chrome
 periscope\-chrome.service, Chrome with DevTools on 127.0.0.1:9222.
+Its memory is capped; see
+.BR memory .
 .PP
 .B wm
 and
