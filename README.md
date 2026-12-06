@@ -39,7 +39,7 @@ If you leave out HOST, `init` asks for it and lists the hosts in your SSH config
 
 1. It checks that the host meets the requirements above.
 2. It copies itself to `~/.local/bin/periscope` on the host.
-3. It runs `periscope install` on the host. That installs Google Chrome, TigerVNC and the Openbox window manager, sets a VNC password, and installs, enables and starts the systemd services.
+3. It runs `periscope install` on the host. That installs Google Chrome, TigerVNC, the Openbox window manager and fonts for non-Latin scripts and emoji, sets a VNC password, and installs, enables and starts the systemd services.
 4. It saves HOST as your default host in `~/.config/periscope/config`.
 5. It opens an SSH tunnel and checks that VNC and Chrome answer through it.
 
@@ -166,6 +166,8 @@ The VNC password protects the screen as a second layer behind SSH. VNC authentic
 ## Troubleshooting
 
 Start with `periscope status`. It names each problem and the command that fixes it or shows more detail. `periscope logs chrome` and `periscope logs vnc` show what the services printed.
+
+If pages show boxes in place of characters, the host has no font for that script. `periscope install` adds Google's Noto fonts, which cover most scripts, emoji, and Chinese, Japanese and Korean. On Ubuntu and Debian these are the `fonts-noto-core`, `fonts-noto-color-emoji` and `fonts-noto-cjk` packages. Chrome reads the list of fonts only when it starts, so run `periscope restart chrome` afterwards. That closes open tabs. `periscope status` warns when no font covers Bangla, Korean or emoji.
 
 If you've forgotten the VNC password, set a new one with `periscope vnc-password`. The new password applies to the next connection, and Chrome keeps running. If your viewer saved the old password, it is rejected on the next connection, so enter the new one and save it again.
 

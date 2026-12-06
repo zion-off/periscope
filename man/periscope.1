@@ -71,10 +71,13 @@ Change the VNC password.
 It applies to new connections.
 .TP
 .BR install " [\fB\-\-vnc\-password\-stdin\fR]"
-Install Google Chrome, TigerVNC and, if available, Openbox, set a VNC password
-if there is none, and
-install, enable and start the services.
+Install Google Chrome, TigerVNC and, if available, Openbox and fonts for
+non-Latin scripts and emoji.
+Set a VNC password if there is none, and install, enable and start the
+services.
 Running it again changes only what is missing or outdated.
+Chrome uses newly installed fonts after
+.BR "restart chrome" .
 .TP
 .BR uninstall " [\fB\-\-purge\fR] [\fB\-y\fR]"
 Stop, disable and remove the services.
