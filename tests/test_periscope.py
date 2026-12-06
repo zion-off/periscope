@@ -505,5 +505,160 @@ class CommandLineTests(unittest.TestCase):
             self.assertIn("usage:", out)
 
 
+class ScriptTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.exe = Path(self.dir.name) / "run.sh"
+        self.exe.write_text("#!/bin/sh\n")
+        self.exe.chmod(0o755)
+
+    def build(self, command=("./run.sh", "--flag", "a b"), env=None, memory=None, path="/usr/bin"):
+        return periscope.build_script("watcher", command, self.dir.name, env or {}, memory,
+                                      ALICE, environ_path=path)
+
+    def test_names_are_validated(self):
+        for bad in ("", "Watch", "-x", "a b", "a" * 33, "../x"):
+            with self.assertRaises(periscope.CLIError, msg=bad):
+                periscope.check_script_name(bad)
+        self.assertEqual(periscope.check_script_name("apt_watch-2"), "apt_watch-2")
+
+    def test_relative_command_resolves_against_the_working_directory(self):
+        script = self.build()
+        self.assertEqual(script.command, (str(self.exe), "--flag", "a b"))
+
+    def test_symlinked_interpreters_are_not_resolved(self):
+        link = Path(self.dir.name) / "python"
+        link.symlink_to(self.exe)
+        self.assertEqual(self.build(("python",), path=self.dir.name).command[0], str(link))
+        self.assertEqual(self.build(("./python",)).command[0], str(link))
+
+    def test_missing_or_empty_command_is_an_error(self):
+        with self.assertRaises(periscope.CLIError):
+            self.build(("./nope",))
+        with self.assertRaises(periscope.CLIError) as ctx:
+            self.build(())
+        self.assertEqual(ctx.exception.code, periscope.EXIT_USAGE)
+
+    def test_path_gets_local_bin_and_can_be_overridden(self):
+        self.assertEqual(self.build().env["PATH"], "/usr/bin:/home/alice/.local/bin")
+        self.assertEqual(self.build(path="/usr/bin:/home/alice/.local/bin").env["PATH"],
+                         "/usr/bin:/home/alice/.local/bin")
+        self.assertEqual(self.build(env={"PATH": "/x"}).env["PATH"], "/x")
+
+    def test_unit_follows_chrome_and_runs_as_the_user(self):
+        text = periscope.render_script_unit(self.build(memory="1G"), ALICE)
+        for line in ("Requires=periscope-chrome.service", "After=periscope-chrome.service",
+                     "PartOf=periscope-chrome.service", "User=alice", "Restart=always",
+                     "MemoryMax=1G", "WantedBy=multi-user.target",
+                     'Environment="PATH=/usr/bin:/home/alice/.local/bin"'):
+            self.assertIn(line + "\n", text)
+        self.assertIn('ExecStart={} --flag "a b"\n'.format(self.exe), text)
+        self.assertNotIn("MemoryMax", periscope.render_script_unit(self.build(), ALICE))
+
+    def test_special_characters_are_escaped_for_systemd(self):
+        self.assertEqual(periscope.systemd_quote("50%"), "50%%")
+        self.assertEqual(periscope.systemd_quote("$HOME"), "$$HOME")
+        self.assertEqual(periscope.systemd_quote('say "hi"'), '"say \\"hi\\""')
+        self.assertEqual(periscope.systemd_quote(""), '""')
+        self.assertEqual(periscope.systemd_environment("K", 'a"b%'), 'Environment="K=a\\"b%%"\n')
+
+    def test_unit_round_trips_through_its_data_line(self):
+        script = self.build(env={"TOKEN": "x y"}, memory="2G")
+        text = periscope.render_script_unit(script, ALICE)
+        self.assertEqual(periscope.parse_script_unit("watcher", text), script)
+        self.assertIsNone(periscope.parse_script_unit("watcher", "[Unit]\n"))
+        self.assertIsNone(periscope.parse_script_unit("watcher", None))
+
+    def test_command_after_double_dash_is_not_parsed_as_options(self):
+        args = periscope.parse_args(["script", "add", "w", "--cwd", "/x", "--env", "A=b", "--",
+                                     "python", "-u", "w.py", "--cwd", "--help"])
+        self.assertEqual(args.script_command, ["python", "-u", "w.py", "--cwd", "--help"])
+        self.assertEqual((args.name, args.cwd, args.env), ("w", "/x", [("A", "b")]))
+        self.assertEqual(periscope.parse_args(["script", "add", "w"]).script_command, [])
+
+    def test_env_assignments_are_validated(self):
+        self.assertEqual(periscope.parse_env_assignment("A=b=c"), ("A", "b=c"))
+        for bad in ("A", "1A=b", "=b"):
+            with self.assertRaises(Exception):
+                periscope.parse_env_assignment(bad)
+
+    def test_bare_script_command_lists(self):
+        with mock.patch.object(periscope, "installed_scripts", return_value=[]), \
+                mock.patch.object(periscope, "require_host_platform"):
+            code, _, err = run_main("--host=", "script")
+        self.assertEqual(code, 0)
+        self.assertIn("no scripts", err)
+
+    def test_unknown_script_is_a_usage_error(self):
+        with mock.patch.object(periscope, "installed_scripts", return_value=[]):
+            with self.assertRaises(periscope.CLIError) as ctx:
+                periscope.resolve_scripts(["nope"])
+        self.assertEqual(ctx.exception.code, periscope.EXIT_USAGE)
+
+    def test_forwarding_leaves_the_scripts_own_host_option_alone(self):
+        argv = ["--host", "box", "script", "add", "w", "--cwd", "/x", "--", "python", "w.py",
+                "--host", "db", "--host=x"]
+        self.assertEqual(periscope.strip_host_option(argv),
+                         ["script", "add", "w", "--cwd", "/x", "--", "python", "w.py",
+                          "--host", "db", "--host=x"])
+
+    def test_adding_over_ssh_needs_an_explicit_cwd(self):
+        with mock.patch.object(periscope, "forward") as forward:
+            code, _, err = run_main("--host", "box", "script", "add", "w", "--", "python")
+            self.assertEqual(code, periscope.EXIT_USAGE)
+            self.assertIn("--cwd", err)
+            forward.assert_not_called()
+            forward.return_value = 0
+            self.assertEqual(run_main("--host", "box", "script", "add", "w", "--cwd", "/x",
+                                      "--", "python")[0], 0)
+
+    def test_working_directory_only_doubles_percent(self):
+        cwd = Path(self.dir.name) / "a b$c%d"
+        cwd.mkdir()
+        (cwd / "run.sh").write_text("#!/bin/sh\n")
+        (cwd / "run.sh").chmod(0o755)
+        script = periscope.build_script("w", ["./run.sh"], str(cwd), {}, None, ALICE,
+                                        environ_path="/usr/bin")
+        text = periscope.render_script_unit(script, ALICE)
+        self.assertIn("WorkingDirectory={}/a b$c%%d\n".format(self.dir.name), text)
+
+    def test_control_characters_are_rejected(self):
+        for kwargs in ({"command": ("./run.sh", "a\nb")}, {"env": {"K": "a\nExecStart=x"}}):
+            with self.assertRaises(periscope.CLIError):
+                self.build(**kwargs)
+
+    def test_damaged_unit_is_still_listed_so_it_can_be_removed(self):
+        unit_dir = Path(self.dir.name)
+        (unit_dir / "periscope-script-old.service").write_text("[Unit]\n")
+        with mock.patch.object(periscope, "UNIT_DIR", unit_dir):
+            self.assertEqual([s.name for s in periscope.installed_scripts()], ["old"])
+
+    def test_uninstall_removes_scripts_before_chrome(self):
+        unit_dir = Path(self.dir.name)
+        (unit_dir / "periscope-chrome.service").write_text("")
+        script = self.build()
+        (unit_dir / script.unit).write_text(periscope.render_script_unit(script, ALICE))
+        with mock.patch.object(periscope, "UNIT_DIR", unit_dir), \
+                mock.patch.object(periscope, "require_host_platform"), \
+                mock.patch.object(periscope, "target_user", return_value=ALICE):
+            code, _, err = run_main("--host=", "--dry-run", "uninstall", "-y")
+        self.assertEqual(code, 0)
+        self.assertLess(err.index(script.unit), err.index("periscope-chrome.service"))
+
+    def test_status_warns_about_scripts_that_are_not_running(self):
+        raw = healthy_raw()
+        entry = {"name": "w", "unit": "periscope-script-w.service", "active": "failed",
+                 "enabled": "enabled"}
+        raw["scripts"] = [entry, dict(entry, name="v", active="active", enabled="disabled")]
+        report = periscope.build_report(raw)
+        self.assertTrue(report["healthy"])  # a broken script doesn't make Chrome unhealthy
+        self.assertEqual(len(report["warnings"]), 2)
+        self.assertIn("script logs w", report["warnings"][0])
+        self.assertIn("at boot", report["warnings"][1])
+        self.assertIn("Scripts", periscope.render_status(report, periscope.Style(False)))
+        self.assertEqual(periscope.build_report(healthy_raw())["scripts"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

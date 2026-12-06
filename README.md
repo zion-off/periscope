@@ -112,6 +112,20 @@ Use a recent Playwright, which needs Python 3.10 or newer. Playwright 1.48, the 
 
 Other programs on the host can run their own Chrome, headless or not, alongside the shared one. Give it its own profile, which Playwright's `launch()` does by default, and a DevTools port other than 9222. Don't stop it with `pkill chrome` or `killall chrome`, because those kill the shared Chrome too.
 
+## Run scripts as services
+
+A script that should keep running, such as a watcher that uses the shared Chrome, needs to start at boot, restart if it crashes, and restart when Chrome does. `periscope script` does that without systemd units. On the host, or from your machine over SSH:
+
+```sh
+periscope script add watcher --cwd ~/watcher -- .venv/bin/python -u watch.py
+periscope script list
+periscope script logs watcher -f
+```
+
+Everything after `--` is the command. It runs on the host as you, in `--cwd` (default: the directory you're in when you run it on the host; over SSH you must pass `--cwd`, and should quote `~` so your local shell doesn't expand it). A relative program path is resolved against `--cwd`, and a virtualenv's `python` is used as it is. The script gets your `PATH` plus `~/.local/bin`, because systemd's own `PATH` leaves out where tools such as the Copilot CLI are usually installed. Use `--env KEY=VALUE` for anything else.
+
+The script starts at boot, restarts 10 seconds after it exits, and restarts with Chrome when you run `periscope restart`. If Chrome restarts by itself after a crash the script keeps running, so it should reconnect on its own. `periscope status` lists scripts and warns about ones that aren't running, and `periscope uninstall` removes them. Run `periscope script add` again with the same name to change a script. `start`, `stop`, `restart` and `remove` take script names, and `--memory SIZE` caps a script's memory.
+
 ## Commands
 
 Run `periscope --help` for the full list and `periscope COMMAND --help` for each command's options. `man periscope` covers the same ground.
@@ -128,6 +142,7 @@ Run `periscope --help` for the full list and `periscope COMMAND --help` for each
 | `logs [SERVICE] [-f]` | host | Shows service logs from the systemd journal. |
 | `update [--check]` | host | Upgrades Chrome and restarts it. |
 | `memory [SIZE]` | host | Shows Chrome's memory use, or changes its cap. |
+| `script [add\|list\|start\|stop\|restart\|logs\|remove]` | host | Runs your own programs next to Chrome as services. |
 | `vnc-password` | host | Changes the VNC password. |
 | `install` | host | Installs the packages and services. `init` runs it for you. |
 | `uninstall [--purge]` | host | Stops and removes the services. |
@@ -150,11 +165,12 @@ Only `host` is required. Host commands go to the host given by `--host`. Without
 
 ## What runs on the host
 
-Periscope installs three systemd services. They run as the user who ran `install`, start at boot, and restart if they exit.
+Periscope installs three systemd services, and one more for each script you add. They run as the user who ran `install`, start at boot, and restart if they exit.
 
 - `periscope-vnc.service` runs TigerVNC's `Xvnc` server, which provides the virtual display `:99` and serves it over VNC on `127.0.0.1:5900`.
 - `periscope-wm.service` runs the Openbox window manager on that display. It is optional. If the host's package manager has no `openbox` package, `install` warns and leaves this service out. Chrome then still fills the display, but its windows can't be switched.
 - `periscope-chrome.service` runs Chrome on that display, with DevTools on `127.0.0.1:9222`. Chrome starts with flags that stop it from slowing down tabs and windows that aren't in front, so scripts keep full speed while you use another tab.
+- `periscope-script-NAME.service` runs one of your scripts. It is added with `periscope script add` and follows `periscope-chrome.service`.
 
 The window manager and Chrome both depend on `periscope-vnc`, so stopping or restarting `vnc` also stops or restarts them. Chrome doesn't depend on the window manager, so restarting `wm` leaves Chrome and its tabs alone.
 

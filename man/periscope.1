@@ -81,6 +81,54 @@ At the cap, the kernel kills one of Chrome's processes, usually the renderer of
 the tab using the most memory.
 That tab shows \(lqAw, Snap!\(rq, and the browser and other tabs keep running.
 .TP
+.BR script " [\fIACTION\fR] [\fIARGS\fR]"
+Run your own programs next to Chrome as managed services, without writing
+systemd units.
+A script is any long-running command, such as a Playwright script that attaches
+to Chrome on 127.0.0.1:9222.
+Scripts start at boot, restart if they exit, and restart with Chrome when
+.B restart
+restarts it.
+They run on the host as you, with your PATH plus ~/.local/bin.
+Uses sudo.
+Without an action, list the scripts.
+The actions are:
+.RS
+.TP
+.BR add " [\fB\-\-cwd\fR \fIDIR\fR] [\fB\-\-env\fR \fIKEY=VALUE\fR]... [\fB\-\-memory\fR \fISIZE\fR] [\fB\-\-no\-start\fR] \fINAME\fR \fB\-\-\fR \fICOMMAND\fR [\fIARGS\fR...]"
+Install the script and start it.
+Everything after
+.B \-\-
+is the command, which runs in
+.B \-\-cwd
+(default: the current directory; required when the command is sent over SSH).
+A relative program path is resolved against
+.BR \-\-cwd .
+Running it again with the same
+.I NAME
+updates the script and restarts it.
+.B \-\-env
+sets an environment variable and can be repeated;
+.B \-\-memory
+caps the script's memory.
+.TP
+.BR list " [\fB\-\-json\fR]"
+Show each script's state, whether it starts at boot, its restarts and its command.
+.TP
+.BR start | stop | restart " [\fINAME\fR...]"
+Control scripts (default: all).
+.B start
+and
+.B restart
+check that the script is still running a few seconds later.
+.TP
+.BR logs " [\fINAME\fR...] [\fB\-f\fR] [\fB\-n\fR \fIN\fR] [\fB\-\-since\fR \fITIME\fR]"
+Show logs from the systemd journal.
+.TP
+.BR remove " [\fB\-y\fR] \fINAME\fR..."
+Stop and remove scripts.
+.RE
+.TP
 .BR vnc\-password " [\fB\-\-stdin\fR]"
 Change the VNC password.
 It applies to new connections.
@@ -102,7 +150,7 @@ Chrome uses newly installed fonts after
 .BR "restart chrome" .
 .TP
 .BR uninstall " [\fB\-\-purge\fR] [\fB\-y\fR]"
-Stop, disable and remove the services.
+Stop, disable and remove the services and any scripts.
 With
 .BR \-\-purge ,
 also delete the Chrome profile and the VNC password.
@@ -226,12 +274,19 @@ The VNC password, on the host.
 The services, on the host.
 .B install
 generates them.
+.TP
+.I /etc/systemd/system/periscope\-script\-NAME.service
+A script, on the host.
+.B script add
+generates it.
 .SH EXAMPLES
 .nf
 periscope init my\-ec2
 periscope view
 periscope status \-q || periscope restart
 periscope logs chrome \-f
+periscope script add watcher \-\-cwd ~/watcher \-\- .venv/bin/python \-u watch.py
+periscope script logs watcher \-f
 periscope update \-\-check
 .fi
 .SH SEE ALSO
