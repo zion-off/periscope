@@ -112,6 +112,12 @@ Use a recent Playwright, which needs Python 3.10 or newer. Playwright 1.48, the 
 
 Other programs on the host can run their own Chrome, headless or not, alongside the shared one. Give it its own profile, which Playwright's `launch()` does by default, and a DevTools port other than 9222. Don't stop it with `pkill chrome` or `killall chrome`, because those kill the shared Chrome too.
 
+## Get notified when something needs you
+
+`periscope notify --set COMMAND` saves a command that `periscope notify MESSAGE` runs on the host, with the message on stdin and in `$PERISCOPE_MESSAGE` (and `$PERISCOPE_TITLE`). For itty: `periscope notify --set 'itty notify --title "$PERISCOPE_TITLE" "$PERISCOPE_MESSAGE"'`, then `periscope notify --test`. Scripts can call `periscope notify` to reach you.
+
+`periscope monitor --enable` runs a service that checks the health every minute and runs that command when a health check fails or a script stops running. Each problem is announced once, repeated every 6 hours while it lasts, and followed by a message when everything recovers. `periscope monitor --disable` removes it, and so does `uninstall`.
+
 ## Run scripts as services
 
 A script that should keep running, such as a watcher that uses the shared Chrome, needs to start at boot, restart if it crashes, and restart when Chrome does. `periscope script` does that without systemd units. On the host, or from your machine over SSH:

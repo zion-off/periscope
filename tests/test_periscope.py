@@ -660,6 +660,54 @@ class ScriptTests(unittest.TestCase):
             write.assert_not_called()
         self.assertIn("SystemMaxUse=100M", periscope.JOURNAL_CONF)
 
+    def test_monitor_announces_once_reminds_later_and_reports_recovery(self):
+        issues = {"problem: a": "a is down"}
+        step = periscope.monitor_step
+        self.assertEqual(step({}, issues, 0), [("problem: a", "a is down")])
+        self.assertEqual(step({"problem: a": 0}, issues, 60), [])
+        self.assertEqual(len(step({"problem: a": 0}, issues, periscope.MONITOR_REMIND_SECONDS)), 1)
+        self.assertEqual([k for k, _ in step({"problem: a": 0}, {}, 60)], ["recovered"])
+        self.assertEqual(step({}, {}, 60), [])
+
+    def test_monitor_issues_include_stopped_scripts(self):
+        report = {"problems": ["chrome is inactive"],
+                  "scripts": [{"name": "w", "active": "failed"}, {"name": "ok", "active": "active"}]}
+        self.assertEqual(set(periscope.monitor_issues(report)), {"problem: chrome is inactive",
+                                                                 "script: w"})
+
+    def test_monitor_once_sends_recovery_after_everything_clears(self):
+        notified, sent = {}, []
+        report = {"problems": ["chrome down"], "scripts": []}
+        with mock.patch.object(periscope, "gather"), \
+                mock.patch.object(periscope, "build_report", side_effect=lambda raw: dict(report)), \
+                mock.patch.object(periscope, "send_notification",
+                                  side_effect=lambda c, m, *a: sent.append(m)):
+            ctx = periscope.Context(color="never", quiet=True, verbose=False, dry_run=False)
+            periscope.monitor_once(ctx, notified, "cmd")
+            periscope.monitor_once(ctx, notified, "cmd")
+            report["problems"] = []
+            periscope.monitor_once(ctx, notified, "cmd")
+            periscope.monitor_once(ctx, notified, "cmd")
+        self.assertEqual(len(sent), 2)
+        self.assertIn("chrome down", sent[0])
+        self.assertIn("recovered", sent[1])
+        self.assertEqual(notified, {})
+
+    def test_notify_command_gets_message_on_stdin_and_in_environment(self):
+        out = Path(self.dir.name) / "out"
+        periscope.send_notification('cat > "{0}"; echo "$PERISCOPE_TITLE" >> "{0}"'.format(out),
+                                    "hello", "t")
+        self.assertEqual(out.read_text(), "hellot\n")
+        with self.assertRaises(periscope.CLIError):
+            periscope.send_notification("exit 3", "x")
+
+    def test_notify_set_survives_percent_and_dollar(self):
+        conf = Path(self.dir.name) / "config"
+        with mock.patch.object(periscope, "config_path", return_value=conf):
+            run_main("--host=", "notify", "--set", "echo 50% $PERISCOPE_MESSAGE")
+            self.assertEqual(periscope.notify_command(), "echo 50% $PERISCOPE_MESSAGE")
+            self.assertEqual(run_main("--host=", "notify", "--test")[0], 0)
+
     def test_status_warns_about_scripts_that_are_not_running(self):
         raw = healthy_raw()
         entry = {"name": "w", "unit": "periscope-script-w.service", "active": "failed",

@@ -156,6 +156,15 @@ Stop, disable and remove the services and any scripts.
 With
 .BR \-\-purge ,
 also delete the Chrome profile and the VNC password.
+.TP
+.B notify [--set COMMAND] [--title TITLE] [--test] [MESSAGE...]
+Run the notify_command setting of the host's config file with MESSAGE on
+standard input and in $PERISCOPE_MESSAGE. \fB--set\fR saves the command.
+.TP
+.B monitor [--interval SECONDS] [--once] [--enable|--disable]
+Check the health and run the notify command when a health check fails or a
+script stops running, once per problem, again every 6 hours while it lasts, and
+when everything recovers. \fB--enable\fR installs it as a service.
 .SH SERVICES
 .TP
 .B vnc
