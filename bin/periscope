@@ -76,6 +76,12 @@ FONT_PACKAGES = {
 FONT_CHECKS = (":lang=bn", ":lang=ko", ":charset=1f600")
 SUPPORTED_ARCH = "x86_64"  # Google Chrome has no Linux build for other architectures
 UNIT_DIR = Path("/etc/systemd/system")
+JOURNAL_DROPIN = Path("/etc/systemd/journald.conf.d/periscope.conf")
+JOURNAL_MAX = "100M"
+JOURNAL_CONF = """# Written by periscope: bounds the log that services and scripts write to.
+[Journal]
+SystemMaxUse={}
+""".format(JOURNAL_MAX)
 
 # On your machine. Each can be set in the config file; `host` also by
 # PERISCOPE_HOST or --host.
@@ -310,6 +316,19 @@ class Context:
 
 def as_root(cmd: Sequence[str]) -> List[str]:
     return list(cmd) if os.geteuid() == 0 else ["sudo", "--"] + list(cmd)
+
+
+def human_duration(seconds: float) -> str:
+    """Two units at most: 3d 4h, 5h 12m, 7m, 40s."""
+    seconds = int(seconds)
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes = rest // 60
+    if days:
+        return "{}d {}h".format(days, hours)
+    if hours:
+        return "{}h {}m".format(hours, minutes)
+    return "{}m".format(minutes) if minutes else "{}s".format(rest)
 
 
 def human_bytes(n: Optional[float]) -> str:
@@ -866,8 +885,9 @@ def parse_properties(text: str) -> Dict[str, str]:
     return props
 
 
-def unit_properties(ctx: Context, unit: str, *, trace: bool = True) -> Dict[str, str]:
-    names = ("LoadState", "ActiveState", "SubState", "UnitFileState", "NRestarts")
+def unit_properties(ctx: Context, unit: str, *, trace: bool = True,
+                    extra: Sequence[str] = ()) -> Dict[str, str]:
+    names = ("LoadState", "ActiveState", "SubState", "UnitFileState", "NRestarts") + tuple(extra)
     cmd = ["systemctl", "show", unit] + ["--property=" + n for n in names]
     return parse_properties(ctx.run(cmd, mutating=False, capture=True, trace=trace).stdout)
 
@@ -1123,6 +1143,7 @@ def cmd_script_add(ctx: Context, args: argparse.Namespace, settings: Settings) -
     dest = UNIT_DIR / script.unit
     new = render_script_unit(script, user)
     old = read_text(dest)
+    ensure_journal_cap(ctx)
     if old != new:
         write_root_file(ctx, dest, new)
         ctx.run(as_root(["systemctl", "daemon-reload"]))
@@ -1143,8 +1164,15 @@ def cmd_script_add(ctx: Context, args: argparse.Namespace, settings: Settings) -
 
 
 def script_report(ctx: Context, script: Script) -> Dict[str, Any]:
-    props = unit_properties(ctx, script.unit, trace=False)
+    props = unit_properties(ctx, script.unit, trace=False,
+                            extra=("MemoryCurrent", "ActiveEnterTimestampMonotonic"))
+    started = props.get("ActiveEnterTimestampMonotonic", "")
+    uptime = None
+    if props.get("ActiveState") == "active" and started.isdigit() and int(started) > 0:
+        uptime = max(0, int(time.monotonic() - int(started) / 1e6))
     return {
+        "memory_bytes": to_bytes(props.get("MemoryCurrent")),
+        "uptime_seconds": uptime,
         "name": script.name,
         "unit": script.unit,
         "command": list(script.command),
@@ -1428,9 +1456,18 @@ def render_status(report: Optional[Dict[str, Any]], style: Style, *, where: str 
             rows += memory_rows(report["memory"])
         scripts = report.get("scripts") or []
         if scripts:
-            rows.append(("Scripts", ", ".join(
-                "{} ({})".format(e["name"], style("ok", "running") if e["active"] == "active"
-                                 else style("bad", e["active"])) for e in scripts)))
+            for i, e in enumerate(scripts):
+                detail = [style("ok", "running") if e["active"] == "active"
+                          else style("bad", e["active"])]
+                if e.get("memory_bytes") is not None:
+                    detail.append(human_bytes(e["memory_bytes"]))
+                if e.get("uptime_seconds") is not None:
+                    detail.append("up " + human_duration(e["uptime_seconds"]))
+                if e.get("restarts"):
+                    detail.append("{} restart{}".format(e["restarts"],
+                                                        "" if e["restarts"] == 1 else "s"))
+                rows.append(("Scripts" if i == 0 else "", "{} ({})".format(
+                    e["name"], ", ".join(detail))))
 
     rows += list(extra_rows)
     width = max([len(label) for label, _ in rows] or [0])
@@ -1868,6 +1905,21 @@ def install_packages(ctx: Context, pm: str) -> bool:
     return need_fonts
 
 
+def ensure_journal_cap(ctx: Context) -> None:
+    """Caps the whole journal, where services and scripts log. journald can't cap one unit."""
+    if read_text(JOURNAL_DROPIN) == JOURNAL_CONF:
+        return
+    ctx.run(as_root(["mkdir", "-p", str(JOURNAL_DROPIN.parent)]))
+    write_root_file(ctx, JOURNAL_DROPIN, JOURNAL_CONF)
+    ctx.run(as_root(["systemctl", "restart", "systemd-journald"]))
+
+
+def remove_journal_cap(ctx: Context) -> None:
+    if JOURNAL_DROPIN.exists():
+        ctx.run(as_root(["rm", "-f", "--", str(JOURNAL_DROPIN)]))
+        ctx.run(as_root(["systemctl", "restart", "systemd-journald"]))
+
+
 def write_root_file(ctx: Context, dest: Path, content: str) -> None:
     fd, tmp = tempfile.mkstemp(prefix=".periscope.", suffix=".tmp")
     try:
@@ -1919,6 +1971,7 @@ def cmd_install(ctx: Context, args: argparse.Namespace, settings: Settings) -> i
 
     if not ctx.dry_run:
         profile_dir(user).parent.mkdir(parents=True, exist_ok=True)
+    ensure_journal_cap(ctx)
     changed, restart = [], []
     for svc in wanted:
         dest = UNIT_DIR / svc.unit
@@ -1978,6 +2031,7 @@ def cmd_uninstall(ctx: Context, args: argparse.Namespace, settings: Settings) ->
         ctx.run(as_root(["systemctl", "disable", "--now", "--quiet"] + units))
         ctx.run(as_root(["rm", "-f", "--"] + [str(UNIT_DIR / u) for u in units]))
         ctx.run(as_root(["systemctl", "daemon-reload"]))
+    remove_journal_cap(ctx)
     for path in purge:
         if ctx.dry_run:
             ctx.trace(["rm", "-rf", "--", str(path)], would=True)

@@ -139,7 +139,7 @@ Run `periscope --help` for the full list and `periscope COMMAND --help` for each
 | `status` | host | Checks the services, Chrome, VNC, the profile and the tunnel. |
 | `tabs` | host | Lists the open tabs. |
 | `start`, `stop`, `restart [SERVICE]` | host | Controls the services. |
-| `logs [SERVICE] [-f]` | host | Shows service logs from the systemd journal. |
+| `logs [SERVICE] [-f]` | host | Shows service logs from the systemd journal. `install` and `script add` cap the whole journal at 100 MB (`/etc/systemd/journald.conf.d/periscope.conf`); `uninstall` removes the cap. |
 | `update [--check]` | host | Upgrades Chrome and restarts it. |
 | `memory [SIZE]` | host | Shows Chrome's memory use, or changes its cap. |
 | `script [add\|list\|start\|stop\|restart\|logs\|remove]` | host | Runs your own programs next to Chrome as services. |

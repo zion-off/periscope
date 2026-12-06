@@ -62,6 +62,8 @@ wait until the services answer.
 .TP
 .BR logs " [\fISERVICE\fR...] [\fB\-f\fR] [\fB\-n\fR \fIN\fR] [\fB\-\-since\fR \fITIME\fR]"
 Show service logs from the systemd journal.
+\fBinstall\fR and \fBscript add\fR cap the whole journal at 100 MB with
+/etc/systemd/journald.conf.d/periscope.conf; \fBuninstall\fR removes the cap.
 .TP
 .BR update " [\fB\-\-check\fR] [\fB\-\-no\-restart\fR]"
 Upgrade Google Chrome, then restart it.

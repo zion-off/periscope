@@ -646,6 +646,20 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertLess(err.index(script.unit), err.index("periscope-chrome.service"))
 
+    def test_journal_cap_is_written_once(self):
+        conf = Path(self.dir.name) / "journald.conf.d" / "periscope.conf"
+        ctx = mock.Mock()
+        with mock.patch.object(periscope, "JOURNAL_DROPIN", conf), \
+                mock.patch.object(periscope, "write_root_file") as write:
+            periscope.ensure_journal_cap(ctx)
+            write.assert_called_once_with(ctx, conf, periscope.JOURNAL_CONF)
+            conf.parent.mkdir()
+            conf.write_text(periscope.JOURNAL_CONF)
+            write.reset_mock()
+            periscope.ensure_journal_cap(ctx)
+            write.assert_not_called()
+        self.assertIn("SystemMaxUse=100M", periscope.JOURNAL_CONF)
+
     def test_status_warns_about_scripts_that_are_not_running(self):
         raw = healthy_raw()
         entry = {"name": "w", "unit": "periscope-script-w.service", "active": "failed",
