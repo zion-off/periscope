@@ -1,0 +1,175 @@
+# periscope
+
+Periscope keeps one Google Chrome running on a remote Linux host, such as an EC2 instance. You see and use that Chrome from your own machine over VNC, through an SSH tunnel. Scripts drive the same Chrome over the Chrome DevTools Protocol (DevTools for short), with Playwright, Puppeteer or Selenium. Its traffic leaves from the host's network, and its profile keeps logins and cookies between restarts. So you can log in to a site by hand once, and your automation on the host can use that session.
+
+Periscope is a single Python file with no dependencies. The same file is the CLI on your machine and on the host. On your machine, host commands such as `periscope status` run on the host over SSH.
+
+## Requirements
+
+Your machine needs macOS or Linux, Python 3.8 or newer, and OpenSSH.
+
+The host needs:
+
+- an x86_64 CPU, because Google Chrome has no Linux build for ARM (so Graviton instance types won't work)
+- Ubuntu 20.04 or newer, Debian, or Amazon Linux 2023, with systemd
+- Python 3.8 or newer and sudo
+- SSH access from your machine
+
+The host needs no inbound ports other than SSH. The setup has been tested on Ubuntu 20.04. The code path for Amazon Linux 2023 and other dnf-based distributions hasn't been tested yet.
+
+## Install on your machine
+
+```sh
+git clone git@github.com:zion-off/periscope.git
+cd periscope
+make install
+```
+
+`make install` links `periscope` into `~/.local/bin` and its man page into `~/.local/share/man`. If `~/.local/bin` isn't on your `PATH`, add it, or run `make install PREFIX=/usr/local`.
+
+## Set up a host
+
+First make sure `ssh HOST` works, where HOST is an alias from `~/.ssh/config` or `user@address`. Then run:
+
+```sh
+periscope init HOST
+```
+
+If you leave out HOST, `init` asks for it and lists the hosts in your SSH config. It then does the following, and stops with an explanation if any step fails:
+
+1. It checks that the host meets the requirements above.
+2. It copies itself to `~/.local/bin/periscope` on the host.
+3. It runs `periscope install` on the host. That installs Google Chrome and TigerVNC, sets a VNC password, and installs, enables and starts the two systemd services.
+4. It saves HOST as your default host in `~/.config/periscope/config`.
+5. It opens an SSH tunnel and checks that VNC and Chrome answer through it.
+
+`init` asks you to choose a VNC password of 6 to 8 characters, or generates one if you press Enter. VNC itself uses only the first 8 characters of a password. If the host already has a password, `init` keeps it. You can run `init` again at any time. It changes only what is missing or outdated, and it updates the host to your version of periscope.
+
+If your SSH host entry has `LocalForward` lines, the tunnel opens those forwards too, and they fail if another SSH session already holds the same ports. Periscope warns about this. A second `Host` entry for the same machine without the forwards avoids the problem.
+
+## Use the browser
+
+```sh
+periscope view
+```
+
+`view` starts the tunnel if needed and opens `vnc://127.0.0.1:5901` in your VNC viewer, which is Screen Sharing on macOS. Enter the VNC password, and you see Chrome on the host's virtual display. If you close Chrome's last window, systemd starts Chrome again with the same profile.
+
+The tunnel runs in the background until you stop it with `periscope tunnel stop`. While it runs, it forwards two ports from the host to your machine: VNC on local port 5901 and DevTools on local port 9222.
+
+## Drive it from scripts
+
+Scripts attach to the running Chrome. They must not launch their own Chrome with the profile, because Chrome allows only one process per profile. On the host the DevTools address is `http://127.0.0.1:9222`. On your machine it is the same address while the tunnel runs.
+
+Playwright (Python):
+
+```python
+from playwright.sync_api import sync_playwright
+
+with sync_playwright() as p:
+    browser = p.chromium.connect_over_cdp("http://127.0.0.1:9222")
+    context = browser.contexts[0]  # the shared profile, with its logins
+    page = context.new_page()
+    page.goto("https://example.com")
+    print(page.title())
+    page.close()
+```
+
+Puppeteer:
+
+```js
+import puppeteer from "puppeteer-core";
+
+const browser = await puppeteer.connect({ browserURL: "http://127.0.0.1:9222" });
+const page = await browser.newPage();
+await page.goto("https://example.com");
+console.log(await page.title());
+await page.close();
+await browser.disconnect();
+```
+
+Selenium (Python) needs a chromedriver whose major version matches the host's Chrome:
+
+```python
+from selenium import webdriver
+
+options = webdriver.ChromeOptions()
+options.debugger_address = "127.0.0.1:9222"
+driver = webdriver.Chrome(options=options)
+```
+
+Close only the pages your script opened. In Puppeteer, end with `browser.disconnect()` and never `browser.close()`, because `close()` shuts down the shared Chrome for everyone. Install `puppeteer-core` rather than `puppeteer`, and with Playwright skip `playwright install`, because neither needs its own copy of Chromium. The `examples/` directory has runnable versions of these scripts.
+
+## Commands
+
+Run `periscope --help` for the full list and `periscope COMMAND --help` for each command's options. `man periscope` covers the same ground.
+
+| Command | Runs on | What it does |
+| --- | --- | --- |
+| `init [HOST]` | your machine | Sets up a host and makes it the default. |
+| `view` | your machine | Opens the shared Chrome in your VNC viewer. |
+| `tunnel [start\|stop\|status]` | your machine | Starts, stops or checks the SSH tunnel. |
+| `config` | your machine | Shows each setting and where its value comes from. |
+| `status` | host | Checks the services, Chrome, VNC, the profile and the tunnel. |
+| `tabs` | host | Lists the open tabs. |
+| `start`, `stop`, `restart [SERVICE]` | host | Controls the services. |
+| `logs [SERVICE] [-f]` | host | Shows service logs from the systemd journal. |
+| `update [--check]` | host | Upgrades Chrome and restarts it. |
+| `vnc-password` | host | Changes the VNC password. |
+| `install` | host | Installs the packages and services. `init` runs it for you. |
+| `uninstall [--purge]` | host | Stops and removes the services. |
+
+Every command accepts `--host HOST`, `-q` (print only errors and requested data), `-v` (print each command it runs), `--dry-run` (show changes without making them) and `--color auto|always|never`. Commands that report state accept `--json`. Exit status 0 means success, 1 means failure, and 2 means a usage error. For `status` and `tunnel status`, 0 also means healthy or running, so `periscope status -q || periscope restart` works in scripts.
+
+## Configuration
+
+`periscope init` writes the config file `~/.config/periscope/config`. You can also edit it by hand:
+
+```ini
+[periscope]
+host = my-ec2
+local_vnc_port = 5901
+local_cdp_port = 9222
+remote_command = ~/.local/bin/periscope
+```
+
+Only `host` is required. Host commands go to the host given by `--host`. Without `--host`, they go to `$PERISCOPE_HOST`, and without that, to `host` in the config file. If none of these is set, or if you pass `--host=''`, host commands run on the machine you're on. That is how they run on the host itself. Change `local_vnc_port` or `local_cdp_port` if those ports are taken on your machine.
+
+## What runs on the host
+
+Periscope installs two systemd services. Both run as the user who ran `install`, start at boot, and restart if they exit.
+
+- `periscope-vnc.service` runs TigerVNC's `Xvnc` server, which provides the virtual display `:99` and serves it over VNC on `127.0.0.1:5900`.
+- `periscope-chrome.service` runs Chrome on that display, with DevTools on `127.0.0.1:9222`. It depends on `periscope-vnc`, so stopping or restarting `vnc` also stops or restarts `chrome`.
+
+Periscope keeps its files on the host in three places:
+
+- The Chrome profile is in `~/.local/share/periscope/chrome-profile`.
+- The VNC password is in `~/.config/periscope/vnc-passwd`. `Xvnc` reads that file for every new connection, so a password change needs no restart.
+- The unit files are in `/etc/systemd/system/`. `install` generates them from templates in `bin/periscope`, so edit the templates and run `periscope install` instead of editing the unit files.
+
+## Security
+
+Both ports listen only on the host's loopback interface, so they are reachable only through SSH or by processes on the host. DevTools has no authentication. Any process on the host, or on your machine while the tunnel runs, can control the browser and read the cookies of every site the profile is logged in to. Keep that in mind on a host that other people share.
+
+Chrome on Linux normally encrypts saved passwords and cookies with a desktop keyring. The host has no keyring, so periscope starts Chrome with `--password-store=basic`, which stores them under a fixed key in the profile. Anyone who can read the profile directory can read them.
+
+The VNC password protects the screen as a second layer behind SSH. VNC authentication is weak, which is one reason periscope never exposes the VNC port to the network.
+
+## Troubleshooting
+
+Start with `periscope status`. It names each problem and the command that fixes it or shows more detail. `periscope logs chrome` and `periscope logs vnc` show what the services printed.
+
+If `periscope view` reports that a local port is in use, another program holds port 5901 or 9222 on your machine. Set `local_vnc_port` or `local_cdp_port` in the config file to a free port.
+
+If `status` reports that Chrome was upgraded but the old version is still running, run `periscope restart chrome`. `periscope update` does this for you after an upgrade.
+
+If `status` on your machine warns that the host runs a different version of periscope, run `periscope init` again to copy your version to the host.
+
+## Uninstall
+
+`periscope uninstall` stops and removes the services and keeps the Chrome profile and VNC password. Add `--purge` to delete those too. Neither removes the packages. Remove `google-chrome-stable` and TigerVNC with your package manager if you no longer need them. On your machine, run `make uninstall` and delete `~/.config/periscope`.
+
+## Development
+
+`make test` runs the unit tests, and `make lint` checks that the script compiles and that the man page has no errors. Both use only the Python standard library. The tests don't touch systemd, SSH or the network.
