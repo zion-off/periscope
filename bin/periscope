@@ -2079,7 +2079,8 @@ def cmd_notify(ctx: Context, args: argparse.Namespace, settings: Settings) -> in
     command = notify_command()
     if not command:
         raise CLIError("no notify command is set. Set one with, for example, `{} notify --set "
-                       "'itty notify --title \"$PERISCOPE_TITLE\" \"$PERISCOPE_MESSAGE\"'`. "
+                       "'curl -fsS -H \"Title: $PERISCOPE_TITLE\" -d \"$PERISCOPE_MESSAGE\" "
+                       "https://ntfy.sh/YOUR_TOPIC'`. "
                        "It runs with the message on stdin and in $PERISCOPE_MESSAGE (and "
                        "$PERISCOPE_TITLE)".format(PROG), EXIT_USAGE)
     message = " ".join(args.message) or ("Test notification from periscope" if args.test else "")
@@ -2821,8 +2822,8 @@ def build_parser() -> argparse.ArgumentParser:
                           "with MESSAGE on stdin and in $PERISCOPE_MESSAGE, and $PERISCOPE_TITLE.\n"
                           "Scripts can call this to reach you.\n\n"
                           "example:\n"
-                          "  periscope notify --set 'itty notify --title \"$PERISCOPE_TITLE\" "
-                          "\"$PERISCOPE_MESSAGE\"'")
+                          "  periscope notify --set 'curl -fsS -H \"Title: $PERISCOPE_TITLE\" "
+                          "-d \"$PERISCOPE_MESSAGE\" https://ntfy.sh/YOUR_TOPIC'")
     p.add_argument("message", nargs="*", metavar="MESSAGE")
     p.add_argument("--set", metavar="COMMAND", help="save COMMAND as the notify command")
     p.add_argument("--title", default="periscope", help="the title (default: periscope)")
