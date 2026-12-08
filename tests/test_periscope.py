@@ -708,14 +708,43 @@ class ScriptTests(unittest.TestCase):
             execv.assert_called_once_with(
                 sys.executable, [sys.executable, str(script), "--host=", "monitor"])
 
-    def test_monitor_announces_once_reminds_later_and_reports_recovery(self):
+    def test_monitor_announces_once_and_reports_recovery(self):
         issues = {"problem: a": "a is down"}
         step = periscope.monitor_step
-        self.assertEqual(step({}, issues, 0), [("problem: a", "a is down")])
-        self.assertEqual(step({"problem: a": 0}, issues, 60), [])
-        self.assertEqual(len(step({"problem: a": 0}, issues, periscope.MONITOR_REMIND_SECONDS)), 1)
-        self.assertEqual([k for k, _ in step({"problem: a": 0}, {}, 60)], ["recovered"])
-        self.assertEqual(step({}, {}, 60), [])
+        self.assertEqual(step(set(), issues), [("problem: a", "a is down")])
+        self.assertEqual(step({"problem: a"}, issues), [])
+        self.assertEqual([k for k, _ in step({"problem: a"}, {})], ["recovered"])
+        self.assertEqual(step(set(), {}), [])
+
+    def test_monitor_remembers_announced_problems_across_restarts(self):
+        sent = []
+        report = {"problems": [], "scripts": [{"name": "w", "active": "inactive"}]}
+        ctx = periscope.Context(color="never", quiet=True, verbose=False, dry_run=False)
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": self.dir.name}), \
+                mock.patch.object(periscope, "gather"), \
+                mock.patch.object(periscope, "build_report", side_effect=lambda raw: dict(report)), \
+                mock.patch.object(periscope, "send_notification",
+                                  side_effect=lambda c, m, *a: sent.append(m)):
+            periscope.monitor_once(ctx, periscope.load_announced(ctx), "cmd")
+            periscope.monitor_once(ctx, periscope.load_announced(ctx), "cmd")
+            self.assertEqual(len(sent), 1)
+            self.assertIn("script 'w' is inactive", sent[0])
+            report["scripts"] = []
+            periscope.monitor_once(ctx, periscope.load_announced(ctx), "cmd")
+            self.assertIn("recovered", sent[1])
+            self.assertEqual(periscope.load_announced(ctx), set())
+
+    def test_monitor_ignores_an_unreadable_state_file(self):
+        err = io.StringIO()
+        ctx = periscope.Context(color="never", err=err)
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": self.dir.name}):
+            path = periscope.monitor_state_path()
+            path.parent.mkdir(parents=True)
+            path.write_text("{not json")
+            self.assertEqual(periscope.load_announced(ctx), set())
+            path.write_text('{"script: w": 1}')
+            self.assertEqual(periscope.load_announced(ctx), set())
+        self.assertIn("will be announced again", err.getvalue())
 
     def test_monitor_issues_include_stopped_scripts(self):
         report = {"problems": ["chrome is inactive"],
@@ -724,9 +753,10 @@ class ScriptTests(unittest.TestCase):
                                                                  "script: w"})
 
     def test_monitor_once_sends_recovery_after_everything_clears(self):
-        notified, sent = {}, []
+        notified, sent = set(), []
         report = {"problems": ["chrome down"], "scripts": []}
-        with mock.patch.object(periscope, "gather"), \
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": self.dir.name}), \
+                mock.patch.object(periscope, "gather"), \
                 mock.patch.object(periscope, "build_report", side_effect=lambda raw: dict(report)), \
                 mock.patch.object(periscope, "send_notification",
                                   side_effect=lambda c, m, *a: sent.append(m)):
@@ -739,7 +769,7 @@ class ScriptTests(unittest.TestCase):
         self.assertEqual(len(sent), 2)
         self.assertIn("chrome down", sent[0])
         self.assertIn("recovered", sent[1])
-        self.assertEqual(notified, {})
+        self.assertEqual(notified, set())
 
     def test_notify_command_gets_message_on_stdin_and_in_environment(self):
         out = Path(self.dir.name) / "out"

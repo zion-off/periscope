@@ -166,8 +166,8 @@ standard input and in $PERISCOPE_MESSAGE. \fB--set\fR saves the command.
 .TP
 .B monitor [--interval SECONDS] [--once] [--enable|--disable]
 Check the health and run the notify command when a health check fails or a
-script stops running, once per problem, again every 6 hours while it lasts, and
-when everything recovers. \fB--enable\fR installs it as a service.
+script stops running, once per problem while it lasts, and when everything
+recovers. \fB--enable\fR installs it as a service.
 It restarts itself when its script file changes.
 .SH SERVICES
 .TP
@@ -277,7 +277,8 @@ and
 .BR remote_command " (~/.local/bin/periscope)."
 .TP
 .I ~/.local/state/periscope/
-The tunnel's control socket and log, on your machine.
+The tunnel's control socket and log, on your machine. On the host, the
+problems the monitor has announced.
 .TP
 .I ~/.local/share/periscope/chrome\-profile
 The Chrome profile, on the host.
