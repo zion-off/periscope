@@ -112,6 +112,24 @@ Use a recent Playwright, which needs Python 3.10 or newer. Playwright 1.48, the 
 
 Other programs on the host can run their own Chrome, headless or not, alongside the shared one. Give it its own profile, which Playwright's `launch()` does by default, and a DevTools port other than 9222. Don't stop it with `pkill chrome` or `killall chrome`, because those kill the shared Chrome too.
 
+### Let an AI agent drive it
+
+An AI agent such as Claude Code can use the shared Chrome, and you can watch it work in `periscope view`. Periscope itself has no agent support. The agent attaches over DevTools like any script, through Google's [Chrome DevTools MCP server](https://github.com/ChromeDevTools/chrome-devtools-mcp). MCP (Model Context Protocol) is how an agent gets tools from another program. With `--browserUrl`, the server attaches to the running Chrome instead of launching its own, and when the agent's session ends it disconnects and leaves Chrome running.
+
+To add the server to Claude Code, run this on the machine where Claude Code runs:
+
+```sh
+claude mcp add -s user chrome -- npx -y chrome-devtools-mcp@latest --browserUrl http://127.0.0.1:9222 --backgroundNewPages
+```
+
+`chrome` is only the name Claude Code shows for the server, and `-s user` makes it available in every directory. The server needs Node.js. On the host it reaches Chrome directly. On your machine it reaches Chrome through the tunnel, so run `periscope tunnel start` first. `@latest` fetches the newest release each time the server starts, so replace `latest` with a version number if you want it to stay the same. Claude Code sessions that start after this get tools to list, open, select and close tabs, navigate, click, type, read pages, take screenshots and run JavaScript.
+
+The agent shares the browser with you the same way a script does, with these differences:
+
+- The agent sees every tab, including yours, and can close any of them except the last one. Tell it which tabs it may use, for example in your `CLAUDE.md`: open its own tabs, and never close or navigate a tab it didn't open.
+- Without `--backgroundNewPages`, each tab the agent opens comes to the front, and if you're typing at that moment, your keystrokes go to its tab. With the option, its new tabs open behind yours, and you click one to watch it. The agent can still bring a tab to the front when it selects one.
+- The agent is signed in to every site the profile is signed in to. A page can contain text written to make an agent do something you didn't ask for, so watch what it does on sites where a mistake would be costly.
+
 ## Get notified when something needs you
 
 `periscope notify --set COMMAND` saves a command that `periscope notify MESSAGE` runs on the host, with the message on stdin and in `$PERISCOPE_MESSAGE` (and `$PERISCOPE_TITLE`). For example, with ntfy: `periscope notify --set 'curl -fsS -H "Title: $PERISCOPE_TITLE" -d "$PERISCOPE_MESSAGE" https://ntfy.sh/YOUR_TOPIC'`, then `periscope notify --test`. Scripts can call `periscope notify` to reach you.
